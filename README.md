@@ -28,17 +28,39 @@ using the real orbit/velocity, then the Level-0 reader.
 
 ## Getting started (local VS Code)
 
-```bash
-git clone https://github.com/matthieuleydier/SAR-focusing.git
-cd SAR-focusing
-python -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install -e ".[dev]"            # add ",fast" to also install numba
-pytest                             # 4 point-target tests
-python examples/01_point_targets.py   # writes figures/*.png
-```
+The project is managed with [uv](https://docs.astral.sh/uv/): `pyproject.toml`
+lists the dependencies and the committed `uv.lock` pins their exact versions,
+so everyone (and every machine) gets the same environment.
 
-Open the folder in VS Code: it picks up `.venv` and the pytest config from `.vscode/settings.json`.
+1. Install uv once ([other methods](https://docs.astral.sh/uv/getting-started/installation/)):
+   ```bash
+   curl -LsSf https://astral.sh/uv/install.sh | sh                                   # macOS / Linux
+   powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"  # Windows
+   ```
+2. Clone and create the environment (uv also downloads the Python version in `.python-version` if needed):
+   ```bash
+   git clone https://github.com/matthieuleydier/SAR-focusing.git
+   cd SAR-focusing
+   uv sync                      # creates .venv with the package + dev tools (pytest, ipykernel)
+   uv sync --extra fast         # optional: also install numba
+   ```
+3. Run things through `uv run` (no need to activate the venv):
+   ```bash
+   uv run pytest                              # 4 point-target tests
+   uv run python examples/01_point_targets.py # writes figures/*.png
+   ```
+4. Open the folder in VS Code: it uses `.venv` and the pytest config from `.vscode/settings.json`.
+
+### Day-to-day maintenance
+
+| Task | Command |
+|------|---------|
+| Add a dependency | `uv add xarray` (dev only: `uv add --dev ruff`) |
+| Remove a dependency | `uv remove xarray` |
+| Upgrade everything within the constraints | `uv lock --upgrade && uv sync` |
+| Check the lock file matches `pyproject.toml` | `uv lock --check` |
+
+Commit `pyproject.toml` and `uv.lock` together whenever they change.
 
 ## Real Sentinel-1 data
 

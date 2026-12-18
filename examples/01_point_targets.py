@@ -1,7 +1,7 @@
 """Focus simulated point targets with the Range-Doppler Algorithm and
 save one figure per step in figures/.
 
-    python examples/01_point_targets.py
+    uv run python examples/01_point_targets.py
 """
 
 from pathlib import Path
