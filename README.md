@@ -68,8 +68,13 @@ Commit `pyproject.toml` and `uv.lock` together whenever they change.
 recent Stripmap Level-0 product and downloads it into `data/` (free CDSE account needed):
 
 ```bash
-CDSE_USER=you@example.com CDSE_PASS='...' ./scripts/fetch_s1_sm_l0.sh
+export CDSE_USER='you@example.com'
+read -rs CDSE_PASS && export CDSE_PASS     # type your password (not echoed)
+bash scripts/fetch_s1_sm_l0.sh              # newest product, or pass a product Id from the list
 ```
+
+If your account uses two-factor authentication, also `export CDSE_TOTP=<6-digit code>`.
+The script stops with the server's message if the login fails, instead of a bare 401.
 
 `data/` and raw products (`*.SAFE`, `*.zip`, `*.dat`) are git-ignored: they are large.
 
