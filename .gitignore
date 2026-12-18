@@ -1,0 +1,35 @@
+# Raw / large SAR data never goes in git
+data/*
+!data/.gitkeep
+*.SAFE/
+*.SAFE
+*.zip
+*.dat
+*.tif
+*.tiff
+*.npy
+*.npz
+*.h5
+
+# Generated figures (keep folder only)
+figures/*
+!figures/.gitkeep
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Editors / OS
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+.DS_Store

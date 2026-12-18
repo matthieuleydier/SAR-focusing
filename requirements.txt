@@ -1,0 +1,7 @@
+# Same as pyproject.toml, for people who prefer `pip install -r`
+numpy>=1.24
+scipy>=1.10
+matplotlib>=3.7
+pytest>=7
+# optional speed-up for the Level-0 decoder:
+# numba>=0.58
