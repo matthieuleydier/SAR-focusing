@@ -49,6 +49,28 @@ uv run sarfocus show outputs/<product>/slc_hh.npz
 `uv run sarfocus <command> --help` lists every option. Add `--no-plots` to `decode` /
 `focus` when you only want the result, `-q` for less output, `-v` for more.
 
+### Interactive mode: `sarfocus app`
+
+```bash
+uv run sarfocus app          # opens http://127.0.0.1:8765 in your browser, Ctrl+C to stop
+```
+
+A page with three columns: the controls, the map, the results.
+
+1. **Where**: type a place and press *Find*, or *Draw a box* (click and drag on the map), or
+   *Click a point* (with a radius in km).
+2. **When**: two dates, or a quick window (last month, 6 months, 1 year, 3 years, all).
+3. **What**: mode (Stripmap by default), level, pass, relative orbit, satellite, minimum share of the area covered.
+4. **Search**: the footprints appear on the map, a timeline (one row per relative orbit, dot size =
+   share of your area covered) and a table. Click a row, a dot or a footprint to select it.
+5. **Download** (asks for your CDSE login once if it is not in the environment / `~/.netrc`;
+   kept in memory only), then **Focus**: progress bar, the step-by-step log, and every figure of
+   the focusing in a gallery.
+
+The page talks to a small server on your own computer only (127.0.0.1); it uses the same
+functions as the commands below, and the same `data/` and `outputs/` folders, so you can mix both.
+The last search is restored when you reopen the page.
+
 ### Choosing the area: `sarfocus search WHERE`
 
 `WHERE` is one string, the type is guessed:
@@ -66,7 +88,7 @@ uv run sarfocus show outputs/<product>/slc_hh.npz
 
 | Option | Default | |
 |--------|---------|---|
-| `--start`, `--end` | `-1y`, `today` | `YYYY-MM-DD` (end included), or relative: `-30d`, `-6m`, `-2y` |
+| `--start`, `--end` | `-1y`, `today` | `YYYY-MM-DD` (end included), or relative: `-30d`, `-6m`, `-2y` (`--start -3y` works as is) |
 | `--mode` | `sm` | `sm` Stripmap (what sarfocus focuses), `iw`, `ew`, `wv`, `any` |
 | `--level` | `raw` | `raw` (Level-0), `slc`, `grd`, `ocn`, `any` |
 | `--orbit` | | `asc` or `desc` |
@@ -155,6 +177,13 @@ so everyone (and every machine) gets the same environment.
    uv run python examples/01_point_targets.py # the textbook version on 3 simulated points
    ```
 4. Open the folder in VS Code: it uses `.venv` and the pytest config from `.vscode/settings.json`.
+
+### Troubleshooting
+
+- `Failed to uninstall sarfocus-0.1.0 ... missing RECORD` on every `uv` command: the `.venv` holds
+  a broken old install of the package (e.g. from a `pip install` into it). Rebuild it once:
+  `rm -rf .venv && uv sync --extra fast`.
+- `sarfocus: command not found`: run it as `uv run sarfocus ...` (or activate `.venv`).
 
 ### Day-to-day maintenance
 
@@ -259,6 +288,7 @@ faint horizontal lines; on a real, dense scene they are hidden.
 ```
 src/sarfocus/
     cli.py           the `sarfocus` command
+    app/             `sarfocus app`: local web page (map, dates, results, download, focus)
     catalog/         where + when: AOI parsing, Copernicus search and download, maps / timeline
     level0/          step 0: Level-0 packets -> raw echoes (+ manifest.safe: time, orbit, footprint)
     stripmap/        steps 1-6 on real data: orbit, Doppler, squinted Range-Doppler Algorithm, plots

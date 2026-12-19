@@ -287,7 +287,7 @@ def load_results(path) -> tuple[list[Product], AOI | None, dict]:
 
 
 # ============================================================================ download
-def credentials() -> tuple[str, str, str | None]:
+def credentials(interactive: bool = True) -> tuple[str, str, str | None]:
     user, pw = os.environ.get("CDSE_USER"), os.environ.get("CDSE_PASS")
     if not (user and pw):
         try:
@@ -297,7 +297,7 @@ def credentials() -> tuple[str, str, str | None]:
         if auth:
             user, _, pw = auth
     if not (user and pw):
-        if not sys.stdin.isatty():
+        if not (interactive and sys.stdin.isatty()):
             raise RuntimeError("no CDSE credentials: set CDSE_USER and CDSE_PASS, or add "
                                f"'machine {NETRC_HOST} login ... password ...' to ~/.netrc")
         print("Copernicus Data Space account (free: https://dataspace.copernicus.eu)")
@@ -361,7 +361,7 @@ def _progress(done: int, total: int, t0: float):
 
 
 def download(product: Product | str, dest_dir="data", unzip: bool = True, keep_zip: bool = False,
-             token: str | None = None) -> Path:
+             token: str | None = None, progress=None) -> Path:
     """Download one product (zipped .SAFE) into dest_dir and unzip it. Returns the .SAFE path
     (or the zip if unzip=False). Already downloaded products are not fetched again."""
     if isinstance(product, str):
@@ -385,11 +385,13 @@ def download(product: Product | str, dest_dir="data", unzip: bool = True, keep_z
             while chunk := r.read(1 << 20):
                 f.write(chunk)
                 done += len(chunk)
-                _progress(done, total, t0)
+                (progress or _progress)(done, total, t0)
         print()
         part.rename(zpath)
     if not unzip:
         return zpath
+    if progress:
+        progress(-1, 0, 0)                    # -1: unzipping
     with zipfile.ZipFile(zpath) as z:
         z.extractall(dest)
     if not keep_zip:
