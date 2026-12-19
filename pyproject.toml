@@ -15,6 +15,9 @@ dependencies = [
 fast = ["numba>=0.58"]
 
 [dependency-groups]
+crosscheck = [
+    "sentinel1decoder>=2",
+]
 # Installed by default with `uv sync`
 dev = [
     "pytest>=7",
