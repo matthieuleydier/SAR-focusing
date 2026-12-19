@@ -12,7 +12,7 @@ intermediate result and has a plot, so you can *see* what each step does.
 
 | # | Stage | What happens | Module | Status |
 |---|-------|--------------|--------|--------|
-| 0 | Level-0 decoding | Parse ISP packet headers, decode FDBAQ I/Q samples into a raw echo matrix | `sarfocus/level0/` | planned |
+| 0 | Level-0 decoding | Parse ISP packet headers, decode FDBAQ I/Q samples into a raw echo matrix, rebuild the chirp from the headers | `sarfocus/level0/` | ✅ |
 | 0′ | Simulation | Synthetic raw echoes of point targets (known answer, for learning/testing) | `sarfocus/simulate.py` | ✅ |
 | 1 | Range compression | Matched filter with the transmitted chirp: a 10 µs pulse becomes a ~5 m peak | `sarfocus/range_compression.py` | ✅ |
 | 2 | Azimuth FFT | Go to the range-Doppler domain, where all targets at a given range share one migration curve | `sarfocus/focus.py` | ✅ |
@@ -22,7 +22,7 @@ intermediate result and has a plot, so you can *see* what each step does.
 | — | Visualisation | Chirp, every pipeline step (amp + phase), impulse response vs. theory | `sarfocus/viz.py` | ✅ |
 
 Next steps on real data: Doppler centroid estimation, secondary range compression,
-using the real orbit/velocity, then the Level-0 reader.
+using the real orbit/velocity (decoded from the sub-commutated header words).
 
 ![Impulse response of a focused point target](docs/img/02_impulse_response.png)
 
@@ -46,7 +46,7 @@ so everyone (and every machine) gets the same environment.
    ```
 3. Run things through `uv run` (no need to activate the venv):
    ```bash
-   uv run pytest                              # 4 point-target tests
+   uv run pytest                              # point-target + Level-0 decoder tests
    uv run python examples/01_point_targets.py # writes figures/*.png
    ```
 4. Open the folder in VS Code: it uses `.venv` and the pytest config from `.vscode/settings.json`.
@@ -77,6 +77,39 @@ If your account uses two-factor authentication, also `export CDSE_TOTP=<6-digit 
 The script stops with the server's message if the login fails, instead of a bare 401.
 
 `data/` and raw products (`*.SAFE`, `*.zip`, `*.dat`) are git-ignored: they are large.
+
+### Decoding it (step 0)
+
+```bash
+uv sync --extra fast                                   # numba: the decoder runs ~100x faster
+uv run python examples/02_decode_level0.py             # first .SAFE in data/, 4096 echoes from the middle
+uv run python examples/02_decode_level0.py --pol hv --count 8000
+uv run python examples/02_decode_level0.py --demo      # no product? encode + decode a synthetic one
+```
+
+It prints a summary of the product and writes one figure per sub-step:
+
+| Figure | What you see |
+|--------|--------------|
+| `l0_1_headers.png` | Every packet header against time: noise/calibration pulses around the echoes, PRF, SWST, samples per echo, chirp, gain, missing packets |
+| `l0_2_packet.png` | One packet opened up: byte layout (headers, IE/IO/QE/QO channels), the FDBAQ BRC and THIDX of each block, the decoded echo and its Gaussian I/Q statistics |
+| `l0_3_fdbaq_maps.png` | BRC and THIDX of every block of every echo: the compression already "sees" the scene |
+| `l0_4_raw.png` | The raw echo matrix (amplitude dB + phase): unfocused |
+| `l0_5_spectra.png` | Range spectrum (chirp bandwidth inside fs), azimuth spectrum (antenna pattern, Doppler centroid), I/Q balance |
+| `l0_6_replica.png` | The transmitted chirp rebuilt from TXPL / TXPRR / TXPSF |
+| `l0_7_range_compressed.png` | First taste of focusing: range compression with that replica |
+
+The decoded echoes are saved to `data/raw_<pol>_<first>_<count>.npz`; load them
+with `sarfocus.level0.RawEchoes.load(path)` (data matrix + headers + `RadarParams`).
+
+In Python:
+
+```python
+from sarfocus.level0 import Level0Product
+hh = Level0Product("data/S1C_S1_RAW__0SDH_....SAFE").open("hh")
+print(hh.summary())
+raw = hh.read_echoes(first=20000, count=4096)   # raw.data: (4096, n_range) complex64
+```
 
 ## Layout
 
