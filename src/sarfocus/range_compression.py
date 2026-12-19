@@ -28,3 +28,17 @@ def range_compress(raw: np.ndarray, p: RadarParams, window: str | None = None) -
     """Range-compress every echo (rows) of `raw`."""
     H = range_matched_filter(p, window)
     return np.fft.ifft(np.fft.fft(raw, axis=1) * H[None, :], axis=1)
+
+
+def range_compress_with_replica(echoes: np.ndarray, replica: np.ndarray) -> np.ndarray:
+    """Range compression with an arbitrary replica (e.g. rebuilt from the L0 headers).
+
+    Correlation c[k] = sum_j x[k + j] conj(r[j]): the peak sits at the sample where
+    the echo of a scatterer *starts*, i.e. at its two-way delay. The last
+    len(replica) samples only hold partial echoes.
+    """
+    n, m = echoes.shape[1], replica.size
+    nfft = 1 << int(np.ceil(np.log2(n + m - 1)))
+    H = np.conj(np.fft.fft(replica, nfft))
+    out = np.fft.ifft(np.fft.fft(echoes, nfft, axis=1) * H[None, :], axis=1)
+    return out[:, :n].astype(np.complex64)

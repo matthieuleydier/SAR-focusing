@@ -8,11 +8,9 @@ dependencies = [
     "numpy>=1.24",
     "scipy>=1.10",
     "matplotlib>=3.7",
+    # compiles the Level-0 (FDBAQ) decoder loops: without it a full file takes hours
+    "numba>=0.60",
 ]
-
-[project.optional-dependencies]
-# Speed-up for the future Level-0 (FDBAQ) decoder: `uv sync --extra fast`
-fast = ["numba>=0.58"]
 
 [dependency-groups]
 # Installed by default with `uv sync`
@@ -20,6 +18,9 @@ dev = [
     "pytest>=7",
     "ipykernel>=6",
 ]
+# Independent decoder, only used by tests/test_level0_crosscheck.py on real data:
+# `uv sync --group crosscheck`
+crosscheck = ["sentinel1decoder>=2"]
 
 [build-system]
 requires = ["hatchling"]

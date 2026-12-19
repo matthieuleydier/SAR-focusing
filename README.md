@@ -12,7 +12,7 @@ intermediate result and has a plot, so you can *see* what each step does.
 
 | # | Stage | What happens | Module | Status |
 |---|-------|--------------|--------|--------|
-| 0 | Level-0 decoding | Parse ISP packet headers, decode FDBAQ I/Q samples into a raw echo matrix | `sarfocus/level0/` | planned |
+| 0 | Level-0 decoding | Parse ISP packet headers, decode FDBAQ I/Q samples into a raw echo matrix, rebuild the chirp from the headers | `sarfocus/level0/` | ✅ |
 | 0′ | Simulation | Synthetic raw echoes of point targets (known answer, for learning/testing) | `sarfocus/simulate.py` | ✅ |
 | 1 | Range compression | Matched filter with the transmitted chirp: a 10 µs pulse becomes a ~5 m peak | `sarfocus/range_compression.py` | ✅ |
 | 2 | Azimuth FFT | Go to the range-Doppler domain, where all targets at a given range share one migration curve | `sarfocus/focus.py` | ✅ |
@@ -20,6 +20,7 @@ intermediate result and has a plot, so you can *see* what each step does.
 | 4 | Azimuth compression | Matched filter on the Doppler phase history, then inverse FFT | `sarfocus/azimuth_compression.py` | ✅ |
 | 5 | SLC products | Amplitude (dB), phase | `sarfocus/slc.py` | ✅ |
 | — | Visualisation | Chirp, every pipeline step (amp + phase), impulse response vs. theory | `sarfocus/viz.py` | ✅ |
+| — | Level-0 visualisation | Packet headers along the take, FDBAQ block codes, raw echoes and spectra, first range compression | `sarfocus/viz_level0.py` | ✅ |
 
 Next steps on real data: Doppler centroid estimation, secondary range compression,
 using the real orbit/velocity, then the Level-0 reader.
@@ -41,12 +42,11 @@ so everyone (and every machine) gets the same environment.
    ```bash
    git clone https://github.com/matthieuleydier/SAR-focusing.git
    cd SAR-focusing
-   uv sync                      # creates .venv with the package + dev tools (pytest, ipykernel)
-   uv sync --extra fast         # optional: also install numba
+   uv sync                      # creates .venv with the package (incl. numba) + dev tools (pytest, ipykernel)
    ```
 3. Run things through `uv run` (no need to activate the venv):
    ```bash
-   uv run pytest                              # 4 point-target tests
+   uv run pytest                              # point-target and Level-0 decoder tests
    uv run python examples/01_point_targets.py # writes figures/*.png
    ```
 4. Open the folder in VS Code: it uses `.venv` and the pytest config from `.vscode/settings.json`.
@@ -77,6 +77,32 @@ If your account uses two-factor authentication, also `export CDSE_TOTP=<6-digit 
 The script stops with the server's message if the login fails, instead of a bare 401.
 
 `data/` and raw products (`*.SAFE`, `*.zip`, `*.dat`) are git-ignored: they are large.
+
+### First look at the Level-0 product
+
+```bash
+uv run python examples/02_level0_first_look.py            # first .SAFE in data/
+uv run python examples/02_level0_first_look.py data/S1C_...SAFE --n-echoes 6000 --start 0.3
+```
+
+It prints a summary of each polarisation (packets, swath, PRF, chirp, sampling) and writes:
+
+| Figure | What you see |
+|--------|--------------|
+| `level0_1_packet_timeline.png` | Header fields packet by packet: calibration/noise pulses at the start and end, PRF, SWST, gain |
+| `level0_2_fdbaq_blocks_<pol>.png` | The on-board compression: bit rate code and gain of every 128-sample block |
+| `level0_3_raw_echoes_<pol>.png` | Decoded raw echoes, I/Q histogram, range spectrum (chirp bandwidth), Doppler spectrum |
+| `level0_4_chirp_replica.png` | The transmitted chirp rebuilt from the header fields TXPSF, TXPRR, TXPL |
+| `level0_5_range_compressed_<pol>.png` | Raw echoes next to the same echoes after range compression |
+
+The decoded block is saved as `data/<product>_<pol>_block.npz` for the next focusing steps.
+
+To check the decoder against an independent one ([sentinel1decoder](https://github.com/Rich-Hall/sentinel1decoder)) on your product:
+
+```bash
+uv sync --group crosscheck
+uv run pytest tests/test_level0_crosscheck.py -v
+```
 
 ## Layout
 
