@@ -99,6 +99,14 @@ It prints a summary of the product and writes one figure per sub-step:
 | `l0_6_replica.png` | The transmitted chirp rebuilt from TXPL / TXPRR / TXPSF |
 | `l0_7_range_compressed.png` | First taste of focusing: range compression with that replica |
 
+To check the decoder against an independent one ([sentinel1decoder](https://pypi.org/project/sentinel1decoder/)),
+on synthetic packets and on the product in `data/`:
+
+```bash
+uv sync --extra fast --group crosscheck
+uv run pytest tests/test_level0_crosscheck.py -v
+```
+
 The decoded echoes are saved to `data/raw_<pol>_<first>_<count>.npz`; load them
 with `sarfocus.level0.RawEchoes.load(path)` (data matrix + headers + `RadarParams`).
 
