@@ -1,5 +1,5 @@
 """Focus simulated point targets with the Range-Doppler Algorithm and
-save one figure per step in figures/.
+save one figure per step in outputs/point_targets/figures/.
 
     uv run python examples/01_point_targets.py
 """
@@ -20,8 +20,8 @@ from sarfocus import RadarParams, range_doppler_algorithm
 from sarfocus.simulate import simulate_point_targets
 from sarfocus import viz
 
-out = Path(__file__).resolve().parents[1] / "figures"
-out.mkdir(exist_ok=True)
+out = Path(__file__).resolve().parents[1] / "outputs" / "point_targets" / "figures"
+out.mkdir(parents=True, exist_ok=True)
 
 p = RadarParams()
 print(p.summary())

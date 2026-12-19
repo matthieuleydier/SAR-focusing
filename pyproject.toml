@@ -1,6 +1,6 @@
 [project]
 name = "sarfocus"
-version = "0.1.0"
+version = "0.2.0"
 description = "A pedagogic, very visual SAR focusing chain: Sentinel-1 Level-0 raw data to SLC."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -10,8 +10,11 @@ dependencies = [
     "matplotlib>=3.7",
 ]
 
+[project.scripts]
+sarfocus = "sarfocus.cli:main"
+
 [project.optional-dependencies]
-# Speed-up for the future Level-0 (FDBAQ) decoder: `uv sync --extra fast`
+# Speed-up for the Level-0 (FDBAQ) decoder, ~100x: `uv sync --extra fast`
 fast = ["numba>=0.58"]
 
 [dependency-groups]

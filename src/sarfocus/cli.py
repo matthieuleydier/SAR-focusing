@@ -1,0 +1,287 @@
+"""The `sarfocus` command: from "where and when" to focused SLC images.
+
+    sarfocus search "Toulouse" --start 2025-01-01 --end 2025-06-30   # what was acquired there?
+    sarfocus list                                                     # the last search again
+    sarfocus download 3                                               # product #3 of that list
+    sarfocus info                                                     # what is in data/
+    sarfocus decode                                                   # step 0, with plots
+    sarfocus focus --pols hh --count 8192                             # steps 1-6 -> SLC, with plots
+    sarfocus show outputs/<product>/slc_hh.npz                        # amplitude + phase quick look
+    sarfocus demo                                                     # everything on a synthetic product
+
+`sarfocus <command> --help` explains every option.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+import webbrowser
+from pathlib import Path
+
+from .workspace import Workspace
+
+log = logging.getLogger("sarfocus")
+
+AOI_HELP = ('where to look: a place name ("Toulouse"), a point "lat,lon" or "lat,lon,20km", '
+            'a box "west,south,east,north", WKT, or a .geojson file')
+
+
+# ============================================================================ search / list
+def cmd_search(a, ws: Workspace):
+    from .catalog import parse_aoi, save_results, search
+    aoi = parse_aoi(a.where)
+    log.info(f"AOI: {aoi}")
+    products = search(aoi, start=a.start, end=a.end, level=a.level, mode=a.mode, orbit_direction=a.orbit,
+                      relative_orbit=a.relorbit, platforms=a.platform.split(",") if a.platform else None,
+                      polarisation=a.pol, min_coverage=a.min_coverage / 100, limit=a.limit, verbose=a.verbose)
+    query = {k: getattr(a, k) for k in ("where", "start", "end", "level", "mode", "orbit", "relorbit",
+                                        "platform", "pol", "min_coverage")}
+    save_results(ws.search_file, products, aoi, query)
+    _show_results(products, aoi, ws, plots=not a.no_plots, open_map=a.open)
+    if not products and a.mode == "sm":
+        log.info("Stripmap is acquired over few areas (islands, emergencies, polar regions...). "
+                 "Try a longer window (--start -3y), a bigger area, or --mode iw to see what exists there.")
+    if a.pick and products and sys.stdin.isatty():
+        ans = input("Download which? (numbers separated by spaces, Enter to skip) ").split()
+        if ans:
+            a.refs, a.keep_zip, a.no_unzip = ans, False, False
+            cmd_download(a, ws)
+
+
+def cmd_list(a, ws: Workspace):
+    from .catalog import load_results
+    if not ws.search_file.exists():
+        raise SystemExit("no search yet: `sarfocus search <where>` first")
+    products, aoi, query = load_results(ws.search_file)
+    log.info(f"last search: {query}")
+    _show_results(products, aoi, ws, plots=False, open_map=a.open)
+
+
+def _show_results(products, aoi, ws: Workspace, plots=True, open_map=False):
+    if not products:
+        log.info("no product found.")
+        return
+    log.info(f"\n{len(products)} products (✓ = sarfocus can focus it, ● = already downloaded)\n"
+             "  #   date (UTC)        sat  beam type pol    pass  rel orbit  cover  size")
+    have = {p.name for p in ws.products()}
+    for i, p in enumerate(products):
+        flag = ("●" if p.name.removesuffix(".SAFE") + ".SAFE" in have else " ") + ("✓" if p.focusable else " ")
+        log.info(f"{flag}{p.line(i)}")
+    out = ws.outputs / "search"
+    if plots:
+        from .catalog import viz
+        from .pipeline import _save
+        out.mkdir(parents=True, exist_ok=True)
+        _save(viz.plot_timeline(products, aoi), out / "search_timeline.png")
+        _save(viz.plot_footprints(products, aoi), out / "search_footprints.png")
+        html = viz.write_map_html(products, aoi, out / "search_map.html")
+        log.info(f"\nmaps: {html}  (interactive)\n      {out / 'search_timeline.png'}\n"
+                 f"      {out / 'search_footprints.png'}")
+    log.info("\nnext: `sarfocus download N` (N = number in the first column)")
+    html = out / "search_map.html"
+    if open_map and html.exists():
+        webbrowser.open(html.as_uri())
+
+
+# ============================================================================ download
+def cmd_download(a, ws: Workspace):
+    from .catalog import cdse, load_results
+    results = load_results(ws.search_file)[0] if ws.search_file.exists() else []
+    todo = []
+    for r in a.refs:
+        if r.isdigit() and int(r) < 10_000:
+            if not results:
+                raise SystemExit("no search to pick from: `sarfocus search` first, or pass a product name / Id")
+            todo.append(results[int(r)])
+        else:
+            todo.append(cdse.get_product(r))
+    need = sum(p.size_mb for p in todo) / 1e3
+    free = cdse.disk_free_gb(ws.data)
+    log.info(f"{len(todo)} product(s), {need:.1f} GB zipped (about twice that once unzipped); {free:.0f} GB free")
+    if need * (1 if a.no_unzip else 2) > free:
+        raise SystemExit("not enough disk space")
+    token = cdse.access_token(*cdse.credentials()) if any(
+        not (ws.data / (p.name.removesuffix(".SAFE") + ".SAFE")).exists() for p in todo) else None
+    for p in todo:
+        log.info(f"↓ {p.name}")
+        path = cdse.download(p, ws.data, unzip=not a.no_unzip, keep_zip=a.keep_zip, token=token)
+        log.info(f"  -> {path}")
+    log.info("next: `sarfocus info`, then `sarfocus focus`")
+
+
+# ============================================================================ info / decode / focus
+def cmd_info(a, ws: Workspace):
+    from .level0 import Level0Product
+    from .level0.manifest import describe, read_manifest
+    safes = [ws.find_product(a.product)] if a.product else ws.products()
+    if not safes:
+        raise SystemExit(f"nothing in {ws.data}")
+    for safe in safes:
+        prod = Level0Product(safe)
+        log.info(f"\n{safe.name}\n{describe(read_manifest(safe))}")
+        for pol in prod.polarisations:
+            l0 = prod.open(pol)
+            n = l0.echo_index().size
+            log.info(f"  {pol.upper()}: {len(l0)} packets, {n} imaging echoes "
+                     f"({n / max(float(l0.headers['prf_hz'].max()), 1):.1f} s of data)")
+            if a.headers:
+                log.info(l0.summary())
+        outs = sorted(ws.outputs.glob(f"{safe.name.removesuffix('.SAFE')}/slc_*.npz"))
+        if outs:
+            log.info("  focused: " + ", ".join(o.name for o in outs))
+
+
+def cmd_decode(a, ws: Workspace):
+    from .pipeline import decode_product
+    safe = ws.find_product(a.product)
+    out = ws.output_dir(safe)
+    decode_product(safe, pol=a.pol, first=a.first, count=a.count, fig_dir=out / "figures",
+                   out_dir=out if a.save else None, plots=not a.no_plots)
+
+
+def cmd_focus(a, ws: Workspace):
+    from .pipeline import focus_product
+    safe = ws.find_product(a.product)
+    out = ws.output_dir(safe)
+    slcs = focus_product(safe, pols=a.pols.split(",") if a.pols else None, first=a.first, count=a.count,
+                         range_window=a.range_window, azimuth_window=a.azimuth_window, out_dir=out,
+                         plots=not a.no_plots)
+    log.info(f"\nSLCs in {out}: " + ", ".join(f"slc_{p}.npz {s.shape}" for p, s in slcs.items()))
+    log.info(f"next: `sarfocus show {out / ('slc_' + next(iter(slcs)) + '.npz')}`, or in Python: "
+             "from sarfocus.slc import SLC; slc = SLC.load(...)")
+
+
+def cmd_show(a, ws: Workspace):
+    from .pipeline import plot_slc_file
+    from .slc import SLC
+    slc = SLC.load(a.slc)
+    log.info(repr(slc))
+    for k, v in slc.meta.items():
+        if k != "footprint":
+            log.info(f"  {k:20s} {v}")
+    out = Path(a.out) if a.out else Path(a.slc).with_name(Path(a.slc).stem + "_quicklook.png")
+    plot_slc_file(slc, out, looks=(a.looks, 1) if a.looks else None)
+    log.info(f"-> {out}")
+
+
+def cmd_demo(a, ws: Workspace):
+    from .pipeline import decode_product, focus_product
+    from .stripmap.simulate import write_fake_product
+    safe = ws.data / "S1X_DEMO_RAW.SAFE"
+    if not any(safe.glob("*.dat")):
+        log.info("writing a synthetic Stripmap product (bright points + clutter, ~3 min the first time)...")
+        write_fake_product(safe, n_az=a.size, n_rg=max(3 * a.size // 4, 2048), n_clutter=a.clutter)
+    out = ws.output_dir(safe)
+    decode_product(safe, pol="hh", count=a.size, fig_dir=out / "figures", plots=not a.no_plots)
+    focus_product(safe, count=a.size, out_dir=out, plots=not a.no_plots)
+    if not a.no_plots:
+        from .pipeline import plot_slc_file
+        from .slc import SLC
+        plot_slc_file(SLC.load(out / "slc_hh.npz"), out / "figures" / "slc_hh_quicklook.png")
+    log.info(f"\ndemo done: figures in {out / 'figures'}")
+
+
+# ============================================================================ parser
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="sarfocus", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--workspace", help="folder holding data/ and outputs/ (default: current folder, "
+                                        "or $SARFOCUS_HOME)")
+    ap.add_argument("-v", "--verbose", action="store_true", help="more details (e.g. the catalogue query)")
+    ap.add_argument("-q", "--quiet", action="store_true", help="only warnings and errors")
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="command")
+
+    def add(name, fn, help_):
+        p = sub.add_parser(name, help=help_, description=help_)
+        p.set_defaults(fn=fn)
+        return p
+
+    p = add("search", cmd_search, "find Sentinel-1 acquisitions over an area and a date window")
+    p.add_argument("where", help=AOI_HELP)
+    p.add_argument("--start", default="-1y", help="YYYY-MM-DD, or relative: -30d, -6m, -2y (default -1y)")
+    p.add_argument("--end", default="today", help="YYYY-MM-DD (inclusive) or today (default)")
+    p.add_argument("--mode", default="sm", choices=["sm", "iw", "ew", "wv", "any"],
+                   help="acquisition mode (default sm = Stripmap, the one sarfocus focuses)")
+    p.add_argument("--level", default="raw", choices=["raw", "slc", "grd", "ocn", "any"],
+                   help="product level (default raw = Level-0)")
+    p.add_argument("--orbit", choices=["asc", "desc"], help="orbit direction")
+    p.add_argument("--relorbit", type=int, help="relative orbit number (same geometry every 12 days)")
+    p.add_argument("--platform", help="e.g. S1A or S1A,S1C")
+    p.add_argument("--pol", choices=["DV", "DH", "SV", "SH"], help="polarisations: DV=VV+VH, DH=HH+HV, ...")
+    p.add_argument("--min-coverage", type=float, default=0, help="keep products covering at least this %% of the AOI")
+    p.add_argument("--limit", type=int, default=500, help="max number of products (default 500)")
+    p.add_argument("--no-plots", action="store_true", help="no timeline / maps")
+    p.add_argument("--open", action="store_true", help="open the interactive map in the browser")
+    p.add_argument("--pick", action="store_true", help="ask which products to download right away")
+
+    p = add("list", cmd_list, "show the results of the last search again")
+    p.add_argument("--open", action="store_true", help="open the interactive map in the browser")
+
+    p = add("download", cmd_download, "download products (numbers from the last search, names or Ids)")
+    p.add_argument("refs", nargs="+", metavar="N|name|id")
+    p.add_argument("--keep-zip", action="store_true", help="keep the .zip after unzipping")
+    p.add_argument("--no-unzip", action="store_true", help="keep only the .zip")
+
+    p = add("info", cmd_info, "describe the products in data/ (or one of them)")
+    p.add_argument("product", nargs="?", help="path, name, or number from the last search")
+    p.add_argument("--headers", action="store_true", help="also summarise the packet headers")
+
+    def product_args(p, count):
+        p.add_argument("product", nargs="?", help="path, name or search number (default: newest .SAFE in data/)")
+        p.add_argument("--first", type=int, help="first echo (default: a block centred in the acquisition)")
+        p.add_argument("--count", type=int, default=count, help=f"number of echoes (default {count})")
+        p.add_argument("--no-plots", action="store_true", help="skip the pedagogic figures (faster)")
+
+    p = add("decode", cmd_decode, "step 0: decode Level-0 echoes and plot every sub-step")
+    product_args(p, 4096)
+    p.add_argument("--pol", help="hh, hv, vv or vh (default: the first one)")
+    p.add_argument("--save", action="store_true", help="save the decoded echoes to raw_<pol>_<first>_<count>.npz")
+
+    p = add("focus", cmd_focus, "steps 1-6: Range-Doppler focusing into SLC images")
+    product_args(p, 8192)
+    p.add_argument("--pols", help="comma separated, e.g. hh,hv (default: all)")
+    p.add_argument("--range-window", default="hamming", help="hamming, kaiser2.5 or none")
+    p.add_argument("--azimuth-window", default="hamming", help="hamming, kaiser2.5 or none")
+
+    p = add("show", cmd_show, "quick look and metadata of a saved SLC (.npz)")
+    p.add_argument("slc", help="outputs/<product>/slc_<pol>.npz")
+    p.add_argument("--looks", type=int, help="azimuth looks for the amplitude (default: ~square ground pixels)")
+    p.add_argument("--out", help="PNG path (default: next to the SLC)")
+
+    p = add("demo", cmd_demo, "decode + focus a synthetic product: no download needed")
+    p.add_argument("--size", type=int, default=4096, help="echoes in the synthetic product (default 4096)")
+    p.add_argument("--clutter", type=int, default=400, help="number of random scatterers (default 400)")
+    p.add_argument("--no-plots", action="store_true")
+    return ap
+
+
+def main(argv=None) -> int:
+    a = build_parser().parse_args(argv)
+    logging.basicConfig(level=logging.WARNING if a.quiet else (logging.DEBUG if a.verbose else logging.INFO),
+                        format="%(message)s", stream=sys.stdout, force=True)
+    logging.getLogger("matplotlib").setLevel(logging.WARNING)
+    logging.getLogger("numba").setLevel(logging.WARNING)
+    ws = Workspace.default(a.workspace)
+    try:
+        a.fn(a, ws)
+    except (FileNotFoundError, LookupError, ValueError, RuntimeError) as e:
+        log.error(f"error: {e}")
+        return 1
+    except SystemExit as e:
+        if isinstance(e.code, str):
+            log.error(f"error: {e.code}")
+            return 1
+        raise
+    except OSError as e:          # network: no internet, proxy, DNS...
+        log.error(f"error: {e} (no internet access? a proxy?)")
+        return 1
+    except KeyboardInterrupt:
+        log.error("interrupted")
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
