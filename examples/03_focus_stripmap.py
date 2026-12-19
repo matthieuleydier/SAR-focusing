@@ -11,6 +11,13 @@ holds about two of them at once (8192 x 25000 echoes ~ 3.3 GB).
 Figures: figures/focus_*.png. SLCs: data/slc_<pol>.npy (+ slc_meta.json).
 """
 
+import sys
+from pathlib import Path as _Path
+
+# Make `import sarfocus` work even if the editable install is not picked up
+# (seen on macOS): use the package straight from src/.
+sys.path.insert(0, str(_Path(__file__).resolve().parents[1] / "src"))
+
 import argparse
 import json
 import time
