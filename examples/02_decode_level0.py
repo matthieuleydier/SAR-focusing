@@ -10,6 +10,13 @@ Figures go to figures/l0_*.png, the decoded echoes to data/raw_*.npz (input of
 the next steps: RawEchoes.load(path)).
 """
 
+import sys
+from pathlib import Path as _Path
+
+# Make `import sarfocus` work even if the editable install is not picked up
+# (seen on macOS): use the package straight from src/.
+sys.path.insert(0, str(_Path(__file__).resolve().parents[1] / "src"))
+
 import argparse
 import time
 from pathlib import Path

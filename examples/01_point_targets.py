@@ -4,6 +4,13 @@ save one figure per step in figures/.
     uv run python examples/01_point_targets.py
 """
 
+import sys
+from pathlib import Path as _Path
+
+# Make `import sarfocus` work even if the editable install is not picked up
+# (seen on macOS): use the package straight from src/.
+sys.path.insert(0, str(_Path(__file__).resolve().parents[1] / "src"))
+
 from pathlib import Path
 
 import matplotlib
