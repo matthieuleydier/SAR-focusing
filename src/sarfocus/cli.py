@@ -1,5 +1,6 @@
 """The `sarfocus` command: from "where and when" to focused SLC images.
 
+    sarfocus app                                                      # interactive: map + dates in the browser
     sarfocus search "Toulouse" --start 2025-01-01 --end 2025-06-30   # what was acquired there?
     sarfocus list                                                     # the last search again
     sarfocus download 3                                               # product #3 of that list
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import re
 import sys
 import webbrowser
 from pathlib import Path
@@ -183,10 +185,22 @@ def cmd_demo(a, ws: Workspace):
     log.info(f"\ndemo done: figures in {out / 'figures'}")
 
 
+def cmd_app(a, ws: Workspace):
+    from .app import serve
+    serve(ws, port=a.port, open_browser=not a.no_browser)
+
+
 # ============================================================================ parser
+def _accept_negative_values(p: argparse.ArgumentParser):
+    """Let values that start with '-' and a digit through: `--start -3y`, `search -1.2,43,0.5,44`.
+    (argparse only does it for plain numbers like -3; none of our options look like that.)"""
+    p._negative_number_matcher = re.compile(r"^-\d")
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="sarfocus", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
+    _accept_negative_values(ap)
     ap.add_argument("--workspace", help="folder holding data/ and outputs/ (default: current folder, "
                                         "or $SARFOCUS_HOME)")
     ap.add_argument("-v", "--verbose", action="store_true", help="more details (e.g. the catalogue query)")
@@ -196,7 +210,13 @@ def build_parser() -> argparse.ArgumentParser:
     def add(name, fn, help_):
         p = sub.add_parser(name, help=help_, description=help_)
         p.set_defaults(fn=fn)
+        _accept_negative_values(p)
         return p
+
+    p = add("app", cmd_app, "interactive mode: pick the area on a map and the dates, search, download, "
+                            "focus, in your browser")
+    p.add_argument("--port", type=int, default=8765, help="local port (default 8765, next free one if taken)")
+    p.add_argument("--no-browser", action="store_true", help="don't open the browser")
 
     p = add("search", cmd_search, "find Sentinel-1 acquisitions over an area and a date window")
     p.add_argument("where", help=AOI_HELP)

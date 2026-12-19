@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>sarfocus: pick an area, a time window, an acquisition</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  :root { --asc: #2a6fdb; --desc: #e8743b; --aoi: #c0392b; --ink: #222; --muted: #666; --line: #ddd; --bg: #f7f7f5; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px/1.4 system-ui, -apple-system, sans-serif; color: var(--ink); height: 100vh;
+         display: grid; grid-template-columns: 330px 1fr 460px; grid-template-rows: 100vh; }
+  #controls, #results { overflow: auto; background: var(--bg); }
+  #controls { border-right: 1px solid var(--line); padding: 12px 14px; }
+  #results { border-left: 1px solid var(--line); padding: 12px 14px; }
+  #map { height: 100%; }
+  h1 { font-size: 16px; margin: 0 0 4px; } h2 { font-size: 13px; margin: 16px 0 6px; text-transform: uppercase;
+       letter-spacing: .04em; color: var(--muted); }
+  .step { display: inline-block; width: 18px; height: 18px; border-radius: 50%; background: var(--ink); color: #fff;
+          text-align: center; font-size: 11px; line-height: 18px; margin-right: 6px; }
+  .hint { color: var(--muted); font-size: 12px; margin: 4px 0; }
+  label { display: block; margin: 6px 0 2px; font-weight: 600; font-size: 12px; }
+  input, select, button { font: inherit; }
+  input[type=text], input[type=date], input[type=number], input[type=password], select {
+    width: 100%; padding: 5px 7px; border: 1px solid #bbb; border-radius: 5px; background: #fff; }
+  .row { display: flex; gap: 6px; align-items: end; } .row > * { flex: 1; }
+  button { padding: 6px 10px; border: 1px solid #999; border-radius: 5px; background: #fff; cursor: pointer; }
+  button:hover:not(:disabled) { background: #eee; } button:disabled { opacity: .5; cursor: default; }
+  button.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+  button.primary { background: var(--asc); color: #fff; border-color: var(--asc); font-weight: 600; width: 100%;
+                   padding: 9px; margin-top: 12px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; } .chips button { padding: 2px 8px; font-size: 12px; }
+  #aoiinfo { margin-top: 6px; padding: 6px 8px; border-radius: 5px; background: #fff; border: 1px dashed var(--aoi); }
+  #status { margin-top: 8px; min-height: 18px; } .err { color: #b00020; } .ok { color: #187a3d; }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; background: #fff; }
+  th, td { padding: 3px 5px; text-align: left; white-space: nowrap; border-bottom: 1px solid #eee; }
+  th { position: sticky; top: 0; background: #eee; } tbody tr { cursor: pointer; }
+  tbody tr:hover { background: #fff7d6; } tbody tr.sel { background: #ffe9a8; }
+  .asc { color: var(--asc); font-weight: 600; } .desc { color: var(--desc); font-weight: 600; }
+  .tag { display: inline-block; padding: 0 5px; border-radius: 3px; font-size: 11px; background: #e6e6e6; }
+  .tag.ok { background: #d8f0df; color: #187a3d; } .tag.dl { background: #dbe7fb; color: #1b4fa8; }
+  #timeline { background: #fff; border: 1px solid var(--line); border-radius: 5px; width: 100%; }
+  #card { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin-top: 10px; }
+  #card .name { font-family: ui-monospace, monospace; font-size: 11px; word-break: break-all; }
+  .bar { height: 8px; background: #eee; border-radius: 4px; overflow: hidden; margin: 6px 0; }
+  .bar > div { height: 100%; background: var(--asc); width: 0; transition: width .4s; }
+  .bar.indet > div { width: 30% !important; animation: slide 1.2s infinite linear; }
+  @keyframes slide { from { margin-left: -30%; } to { margin-left: 100%; } }
+  pre#log { background: #1e1e1e; color: #ddd; font-size: 11px; padding: 8px; border-radius: 5px; max-height: 190px;
+            overflow: auto; white-space: pre-wrap; margin: 6px 0 0; }
+  #gallery { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
+  #gallery a { display: block; background: #fff; border: 1px solid var(--line); border-radius: 4px; padding: 3px;
+               font-size: 10px; color: var(--muted); text-decoration: none; }
+  #gallery img { width: 100%; display: block; }
+  .legend { display: flex; gap: 12px; font-size: 11px; color: var(--muted); margin: 4px 0; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 3px; vertical-align: -1px; }
+  dialog { border: 1px solid #999; border-radius: 8px; width: 330px; }
+  .leaflet-container.drawing { cursor: crosshair; }
+</style>
+</head>
+<body>
+<div id="controls">
+  <h1>sarfocus</h1>
+  <div class="hint">Pick an area and a time window, see what Sentinel-1 acquired there, then download and focus one.</div>
+
+  <h2><span class="step">1</span>Where</h2>
+  <div class="row">
+    <div><input id="place" type="text" placeholder="a place: Toulouse, Etna, Svalbard..."></div>
+    <button id="go-place" style="flex:0">Find</button>
+  </div>
+  <div class="chips">
+    <button id="mode-box" title="click and drag on the map">▭ Draw a box</button>
+    <button id="mode-point" title="click on the map">◎ Click a point</button>
+    <button id="clear-aoi">Clear</button>
+  </div>
+  <div class="row" id="radius-row" style="display:none">
+    <div><label>radius around the point (km, 0 = just the point)</label>
+      <input id="radius" type="number" min="0" step="1" value="10"></div>
+  </div>
+  <div id="aoiinfo" class="hint">No area yet: type a place, or draw a box on the map.</div>
+
+  <h2><span class="step">2</span>When</h2>
+  <div class="row">
+    <div><label>from</label><input id="start" type="date"></div>
+    <div><label>to (included)</label><input id="end" type="date"></div>
+  </div>
+  <div class="chips" id="quick">
+    <button data-days="30">last month</button><button data-days="182">6 months</button>
+    <button data-days="365">1 year</button><button data-days="1095">3 years</button>
+    <button data-days="3650">all (since 2014)</button>
+  </div>
+
+  <h2><span class="step">3</span>What</h2>
+  <div class="row">
+    <div><label>mode</label>
+      <select id="mode">
+        <option value="sm" selected>Stripmap (focusable)</option><option value="iw">IW</option>
+        <option value="ew">EW</option><option value="wv">WV</option><option value="any">any</option>
+      </select></div>
+    <div><label>level</label>
+      <select id="level">
+        <option value="raw" selected>Level-0 RAW</option><option value="slc">SLC</option>
+        <option value="grd">GRD</option><option value="any">any</option>
+      </select></div>
+  </div>
+  <div class="row">
+    <div><label>pass</label>
+      <select id="orbit"><option value="">both</option><option value="asc">ascending</option><option value="desc">descending</option></select></div>
+    <div><label>relative orbit</label><input id="relorbit" type="number" min="1" max="175" placeholder="any"></div>
+  </div>
+  <div class="row">
+    <div><label>satellite</label>
+      <select id="platform"><option value="">all</option><option>S1A</option><option>S1B</option><option>S1C</option><option>S1D</option></select></div>
+    <div><label>min. area covered (%)</label><input id="mincov" type="number" min="0" max="100" value="0"></div>
+  </div>
+  <div class="hint">Stripmap is only acquired over a few areas. If nothing comes back, widen the window or try IW to see what exists there.</div>
+  <button id="search" class="primary">Search</button>
+  <div id="status"></div>
+</div>
+
+<div id="map"></div>
+
+<div id="results">
+  <h2 style="margin-top:0"><span class="step">4</span>Acquisitions</h2>
+  <div class="legend">
+    <span><span class="dot" style="background:var(--asc)"></span>ascending</span>
+    <span><span class="dot" style="background:var(--desc)"></span>descending</span>
+    <span>dot size = share of your area covered</span>
+  </div>
+  <svg id="timeline" height="150"></svg>
+  <div class="hint">One row per relative orbit: the same row = the same viewing geometry (what interferometry needs).</div>
+  <div style="max-height:34vh; overflow:auto; margin-top:6px">
+    <table>
+      <thead><tr><th>#</th><th>date (UTC)</th><th>sat</th><th>beam</th><th>pass</th><th>rel</th><th>cover</th><th>GB</th><th></th></tr></thead>
+      <tbody id="rows"><tr><td colspan="9" class="hint">Search to see results.</td></tr></tbody>
+    </table>
+  </div>
+  <div id="card" style="display:none">
+    <h2 style="margin-top:0"><span class="step">5</span>Selected</h2>
+    <div class="name" id="c-name"></div>
+    <div class="hint" id="c-info"></div>
+    <div class="row" style="margin-top:8px">
+      <button id="c-download">↓ Download</button>
+      <button id="c-focus">▶ Focus</button>
+    </div>
+    <div class="row" id="focus-opts">
+      <div><label>echoes</label><input id="count" type="number" value="8192" step="1024" min="1024"></div>
+      <div><label>polarisations</label><input id="pols" type="text" placeholder="all"></div>
+      <div style="flex:0"><label>figures</label><input id="plots" type="checkbox" checked></div>
+    </div>
+    <div id="job" style="display:none">
+      <div class="hint" id="job-msg"></div>
+      <div class="bar" id="job-bar"><div></div></div>
+      <pre id="log"></pre>
+    </div>
+    <div id="gallery"></div>
+  </div>
+</div>
+
+<dialog id="login">
+  <form method="dialog" id="login-form">
+    <b>Copernicus Data Space account</b>
+    <div class="hint">Free at dataspace.copernicus.eu. Kept in memory by the local app only, never written to disk.
+      To skip this step next time, set CDSE_USER / CDSE_PASS or add a ~/.netrc line.</div>
+    <label>e-mail</label><input id="l-user" type="text" autocomplete="username">
+    <label>password</label><input id="l-pass" type="password" autocomplete="current-password">
+    <label>2FA code (if enabled)</label><input id="l-totp" type="text">
+    <div class="row" style="margin-top:10px"><button value="cancel" type="button" id="l-cancel">Cancel</button>
+      <button value="ok" id="l-ok" class="primary" style="margin:0">Log in</button></div>
+    <div id="l-err" class="err"></div>
+  </form>
+</dialog>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const ASC = '#2a6fdb', DESC = '#e8743b', AOI_C = '#c0392b';
+const state = { ring: null, aoiName: null, products: [], layers: [], sel: null, credentials: false, drawMode: null };
+
+// ------------------------------------------------------------------ API
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} :
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+function status(msg, cls = '') { $('status').innerHTML = msg; $('status').className = cls; }
+
+// ------------------------------------------------------------------ map + area
+const map = L.map('map', { zoomControl: true }).setView([45, 5], 4);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+  { maxZoom: 18, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
+let aoiLayer = null, footLayer = L.featureGroup().addTo(map);
+
+function setAOI(ring, name, fit = true) {
+  state.ring = ring; state.aoiName = name;
+  if (aoiLayer) map.removeLayer(aoiLayer);
+  if (!ring) { aoiLayer = null; $('aoiinfo').textContent = 'No area yet: type a place, or draw a box on the map.'; return; }
+  const latlngs = ring.map(([x, y]) => [y, x]);
+  if (ring.length === 1) {
+    const r = +$('radius').value || 0;
+    aoiLayer = r > 0 ? L.circle(latlngs[0], { radius: r * 1000, color: AOI_C, weight: 3, fillOpacity: .25 })
+                     : L.circleMarker(latlngs[0], { radius: 8, color: AOI_C, weight: 3, fillOpacity: .6 });
+  } else {
+    aoiLayer = L.polygon(latlngs, { color: AOI_C, weight: 3, fillOpacity: .25 });
+  }
+  aoiLayer.addTo(map);
+  if (fit) map.fitBounds(aoiLayer.getBounds ? aoiLayer.getBounds().pad(ring.length === 1 ? 6 : 0.6) : undefined);
+  const xs = ring.map(p => p[0]), ys = ring.map(p => p[1]);
+  $('aoiinfo').innerHTML = `<b>${name}</b><br>lat ${Math.min(...ys).toFixed(3)} … ${Math.max(...ys).toFixed(3)}, ` +
+    `lon ${Math.min(...xs).toFixed(3)} … ${Math.max(...xs).toFixed(3)}`;
+}
+
+function setDrawMode(m) {
+  state.drawMode = state.drawMode === m ? null : m;
+  $('mode-box').classList.toggle('on', state.drawMode === 'box');
+  $('mode-point').classList.toggle('on', state.drawMode === 'point');
+  $('radius-row').style.display = state.drawMode === 'point' || (state.ring && state.ring.length === 1) ? '' : 'none';
+  map.getContainer().classList.toggle('drawing', !!state.drawMode);
+  if (state.drawMode === 'box') map.dragging.disable(); else map.dragging.enable();
+}
+$('mode-box').onclick = () => setDrawMode('box');
+$('mode-point').onclick = () => setDrawMode('point');
+$('clear-aoi').onclick = () => { setAOI(null); setDrawMode(null); };
+$('radius').oninput = () => state.ring && state.ring.length === 1 && setAOI(state.ring, state.aoiName, false);
+
+let boxStart = null, boxRect = null;
+map.on('mousedown', (e) => {
+  if (state.drawMode !== 'box') return;
+  boxStart = e.latlng;
+  boxRect = L.rectangle([boxStart, boxStart], { color: AOI_C, weight: 2, dashArray: '4', fillOpacity: .1 }).addTo(map);
+});
+map.on('mousemove', (e) => { if (boxStart && boxRect) boxRect.setBounds([boxStart, e.latlng]); });
+map.on('mouseup', (e) => {
+  if (!boxStart) return;
+  const b = L.latLngBounds(boxStart, e.latlng); map.removeLayer(boxRect); boxStart = boxRect = null;
+  if (Math.abs(b.getEast() - b.getWest()) < 1e-4) return;
+  const w = b.getWest(), s = b.getSouth(), E = b.getEast(), n = b.getNorth();
+  setAOI([[w, s], [E, s], [E, n], [w, n], [w, s]], `box ${w.toFixed(2)},${s.toFixed(2)},${E.toFixed(2)},${n.toFixed(2)}`, false);
+  setDrawMode(null);
+});
+map.on('click', (e) => {
+  if (state.drawMode !== 'point') return;
+  setAOI([[e.latlng.lng, e.latlng.lat]], `point ${e.latlng.lat.toFixed(4)},${e.latlng.lng.toFixed(4)}`, false);
+  setDrawMode(null); $('radius-row').style.display = '';
+});
+
+async function findPlace() {
+  const q = $('place').value.trim(); if (!q) return;
+  status('looking up ' + q + '…');
+  try { const r = await api('/api/geocode?q=' + encodeURIComponent(q)); setAOI(r.ring, r.name); status(''); }
+  catch (e) { status(e.message, 'err'); }
+}
+$('go-place').onclick = findPlace;
+$('place').onkeydown = (e) => e.key === 'Enter' && findPlace();
+
+// ------------------------------------------------------------------ dates
+const iso = (d) => d.toISOString().slice(0, 10);
+function setWindow(days) {
+  const end = new Date(); const start = new Date(end - days * 864e5);
+  $('end').value = iso(end); $('start').value = iso(days >= 3650 ? new Date('2014-04-03') : start);
+}
+document.querySelectorAll('#quick button').forEach(b => b.onclick = () => setWindow(+b.dataset.days));
+setWindow(365);
+
+// ------------------------------------------------------------------ search
+$('search').onclick = async () => {
+  if (!state.ring) return status('Draw an area first (or type a place and press Find).', 'err');
+  if ($('start').value > $('end').value) return status('The start date is after the end date.', 'err');
+  $('search').disabled = true; status('searching the Copernicus catalogue…');
+  try {
+    const r = await api('/api/search', {
+      ring: state.ring, name: state.aoiName, radius_km: state.ring.length === 1 ? +$('radius').value : 0,
+      start: $('start').value, end: $('end').value, mode: $('mode').value, level: $('level').value,
+      orbit: $('orbit').value, relorbit: $('relorbit').value, platform: $('platform').value,
+      min_coverage: $('mincov').value });
+    if (r.aoi && r.aoi.type === 'Polygon' && state.ring.length === 1) setAOI(state.ring, r.aoi_name, false);
+    showResults(r.products);
+    status(r.products.length ? `${r.products.length} acquisitions found.` :
+      'Nothing found. Widen the dates or the area, or try mode IW.', r.products.length ? 'ok' : 'err');
+  } catch (e) { status(e.message, 'err'); }
+  $('search').disabled = false;
+};
+
+const colour = (p) => p.orbit_direction === 'ASCENDING' ? ASC : (p.orbit_direction === 'DESCENDING' ? DESC : '#888');
+const pass = (p) => p.orbit_direction === 'ASCENDING' ? 'asc' : (p.orbit_direction === 'DESCENDING' ? 'desc' : '?');
+
+function showResults(products) {
+  state.products = products; state.sel = null; footLayer.clearLayers(); state.layers = [];
+  $('card').style.display = 'none';
+  const rows = $('rows'); rows.innerHTML = '';
+  if (!products.length) rows.innerHTML = '<tr><td colspan="9" class="hint">No acquisition.</td></tr>';
+  products.forEach((p, i) => {
+    const lay = p.footprint.length ? L.polygon(p.footprint.map(([x, y]) => [y, x]),
+      { color: colour(p), weight: 1, fillOpacity: .03 }).on('click', () => select(i)).addTo(footLayer) : null;
+    if (lay) lay.bindTooltip(`#${i} ${p.date} ${pass(p)}`);
+    state.layers.push(lay);
+    const tr = document.createElement('tr');
+    const cov = p.coverage == null ? '?' : Math.round(100 * p.coverage) + '%';
+    tr.innerHTML = `<td>${i}</td><td>${p.date}</td><td>${p.platform}</td><td>${p.beam}</td>` +
+      `<td class="${pass(p)}">${pass(p)}</td><td>${p.relative_orbit ?? '?'}</td><td>${cov}</td>` +
+      `<td>${(p.size_mb / 1e3).toFixed(1)}</td><td>${p.slcs.length ? '<span class="tag ok">focused</span>' :
+        (p.downloaded ? '<span class="tag dl">here</span>' : '')}${p.focusable ? '' : ' <span class="tag">no focus</span>'}</td>`;
+    tr.onclick = () => select(i);
+    rows.appendChild(tr);
+  });
+  drawTimeline(products);
+  const b = footLayer.getLayers().length ? footLayer.getBounds() : null;
+  if (b && aoiLayer) map.fitBounds(b.extend(aoiLayer.getBounds()).pad(0.05));
+}
+
+function drawTimeline(products) {
+  const svg = $('timeline'); const W = svg.clientWidth || 430, H = 150, L0 = 86, R0 = 10, T0 = 10, B0 = 22;
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.innerHTML = '';
+  if (!products.length) return;
+  const t = products.map(p => new Date(p.start).getTime());
+  let t0 = Math.min(...t), t1 = Math.max(...t); if (t1 - t0 < 864e5) { t0 -= 864e5 * 3; t1 += 864e5 * 3; }
+  const keys = [...new Set(products.map(p => `${p.relative_orbit ?? '?'} ${pass(p)}`))].sort((a, b) => parseInt(a) - parseInt(b));
+  const x = (v) => L0 + (v - t0) / (t1 - t0) * (W - L0 - R0);
+  const y = (k) => T0 + (keys.indexOf(k) + .5) * (H - T0 - B0) / keys.length;
+  const ns = 'http://www.w3.org/2000/svg';
+  const el = (tag, attrs, text) => { const e = document.createElementNS(ns, tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]); if (text) e.textContent = text; svg.appendChild(e); return e; };
+  keys.forEach(k => { el('line', { x1: L0, x2: W - R0, y1: y(k), y2: y(k), stroke: '#eee' });
+    el('text', { x: L0 - 6, y: y(k) + 4, 'text-anchor': 'end', 'font-size': 10, fill: '#555' }, 'rel ' + k); });
+  for (let i = 0; i <= 4; i++) { const v = t0 + i / 4 * (t1 - t0);
+    el('text', { x: x(v), y: H - 6, 'text-anchor': 'middle', 'font-size': 10, fill: '#777' }, new Date(v).toISOString().slice(0, 10)); }
+  products.forEach((p, i) => {
+    const k = `${p.relative_orbit ?? '?'} ${pass(p)}`, cov = p.coverage == null ? 1 : p.coverage;
+    const c = el('circle', { cx: x(t[i]), cy: y(k), r: 3 + 5 * cov, fill: colour(p), 'fill-opacity': .85,
+      stroke: '#000', 'stroke-width': .5, style: 'cursor:pointer', id: 'tl' + i });
+    c.onclick = () => select(i);
+    const ti = document.createElementNS(ns, 'title'); ti.textContent = `#${i} ${p.date}`; c.appendChild(ti);
+  });
+}
+
+// ------------------------------------------------------------------ selection, download, focus
+function select(i) {
+  state.sel = i; const p = state.products[i];
+  document.querySelectorAll('#rows tr').forEach((r, j) => r.classList.toggle('sel', j === i));
+  document.querySelectorAll('#timeline circle').forEach((c, j) => c.setAttribute('stroke-width', j === i ? 2.5 : .5));
+  state.layers.forEach((l, j) => l && l.setStyle({ weight: j === i ? 4 : 1, fillOpacity: j === i ? .2 : .03 }));
+  if (state.layers[i]) state.layers[i].bringToFront();
+  document.querySelectorAll('#rows tr')[i]?.scrollIntoView({ block: 'nearest' });
+  $('card').style.display = '';
+  $('c-name').textContent = p.name;
+  $('c-info').innerHTML = `${p.date} UTC · ${p.platform} ${p.beam} ${p.product_type} · ${p.polarisation} · ` +
+    `<span class="${pass(p)}">${p.orbit_direction || '?'}</span>, relative orbit ${p.relative_orbit ?? '?'} · ` +
+    `${(p.size_mb / 1e3).toFixed(1)} GB zipped` + (p.online ? '' : ' · <b>offline archive</b>');
+  $('c-download').disabled = p.downloaded; $('c-download').textContent = p.downloaded ? '✓ Downloaded' : '↓ Download';
+  $('c-focus').disabled = !(p.downloaded && p.focusable);
+  $('c-focus').title = p.focusable ? (p.downloaded ? '' : 'download it first') : 'sarfocus focuses Stripmap Level-0 only';
+  $('job').style.display = 'none'; $('gallery').innerHTML = '';
+  if (p.slcs.length) loadFigures(p.name);
+}
+
+async function loadFigures(name) {
+  const r = await api('/api/figures?product=' + encodeURIComponent(name));
+  $('gallery').innerHTML = r.figures.map(f => `<a href="${f}" target="_blank"><img src="${f}" loading="lazy">` +
+    `${f.split('/').pop()}</a>`).join('');
+}
+
+async function ensureLogin() {
+  const st = await api('/api/state'); if (st.credentials) return true;
+  return new Promise((resolve) => {
+    const d = $('login'); $('l-err').textContent = ''; d.showModal();
+    $('l-cancel').onclick = () => { d.close(); resolve(false); };
+    $('login-form').onsubmit = async (e) => {
+      e.preventDefault();
+      try { await api('/api/login', { user: $('l-user').value, password: $('l-pass').value, totp: $('l-totp').value });
+            d.close(); resolve(true); }
+      catch (err) { $('l-err').textContent = err.message; }
+    };
+  });
+}
+
+async function follow(job, onDone) {
+  $('job').style.display = '';
+  const tick = async () => {
+    let j; try { j = await api('/api/jobs/' + job.id); } catch (e) { $('job-msg').textContent = e.message; return; }
+    $('job-msg').innerHTML = `<b>${j.kind}</b> ${j.state === 'error' ? '<span class="err">' + j.message + '</span>' : j.message}` +
+      ` <span class="hint">(${j.elapsed} s)</span>`;
+    const bar = $('job-bar'); bar.classList.toggle('indet', j.state === 'running' && j.progress == null);
+    bar.firstElementChild.style.width = (100 * (j.progress ?? (j.state === 'done' ? 1 : 0))) + '%';
+    $('log').textContent = j.log.join('\n'); $('log').scrollTop = 1e9;
+    if (j.state === 'running') setTimeout(tick, 1000); else onDone(j);
+  };
+  tick();
+}
+
+$('c-download').onclick = async () => {
+  const i = state.sel; if (!(await ensureLogin())) return;
+  $('c-download').disabled = true;
+  try {
+    const job = await api('/api/download', { index: i });
+    follow(job, (j) => {
+      if (j.state === 'done') { state.products[i].downloaded = true; refreshRow(i); }
+      $('c-download').disabled = j.state === 'done';
+      if (state.sel === i) select(i);
+      $('job').style.display = '';
+    });
+  } catch (e) { $('c-download').disabled = false; status(e.message, 'err'); }
+};
+
+$('c-focus').onclick = async () => {
+  const i = state.sel; $('c-focus').disabled = true; $('gallery').innerHTML = '';
+  try {
+    const job = await api('/api/focus', { index: i, count: +$('count').value, pols: $('pols').value, plots: $('plots').checked });
+    follow(job, (j) => {
+      $('c-focus').disabled = false;
+      if (j.state === 'done') {
+        state.products[i].slcs = j.result.slcs; refreshRow(i);
+        $('gallery').innerHTML = j.result.figures.map(f => `<a href="${f}" target="_blank"><img src="${f}">` +
+          `${f.split('/').pop()}</a>`).join('');
+        $('gallery').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
+  } catch (e) { $('c-focus').disabled = false; status(e.message, 'err'); }
+};
+
+function refreshRow(i) {
+  const p = state.products[i], td = document.querySelectorAll('#rows tr')[i]?.lastElementChild;
+  if (td) td.innerHTML = p.slcs.length ? '<span class="tag ok">focused</span>' : (p.downloaded ? '<span class="tag dl">here</span>' : '');
+}
+
+// ------------------------------------------------------------------ start: restore the last search
+(async () => {
+  try {
+    const st = await api('/api/state'); state.credentials = st.credentials;
+    const ls = st.last_search;
+    if (ls && ls.aoi) {
+      const g = ls.aoi; const ring = g.type === 'Point' ? [g.coordinates] : g.coordinates[0];
+      setAOI(ring, ls.aoi_name);
+      const q = ls.query || {};
+      for (const [k, id] of [['start', 'start'], ['end', 'end'], ['mode', 'mode'], ['level', 'level'], ['orbit', 'orbit'],
+                             ['relorbit', 'relorbit'], ['platform', 'platform']])
+        if (q[k] && /^\d{4}-\d\d-\d\d$|^[a-zA-Z0-9]+$/.test(q[k])) $(id).value = q[k];
+      showResults(ls.products);
+      status(`last search restored: ${ls.products.length} acquisitions.`, 'ok');
+    }
+  } catch (e) { status(e.message, 'err'); }
+})();
+</script>
+</body>
+</html>
