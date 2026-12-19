@@ -27,7 +27,111 @@ whole acquisition block by block, radiometric calibration, geocoding.
 
 ![Impulse response of a focused point target](docs/img/02_impulse_response.png)
 
-## Getting started (local VS Code)
+## Quick start: from "where and when" to an SLC
+
+Everything goes through one command, `sarfocus` (installed by `uv sync`, see below):
+
+```bash
+uv sync --extra fast                          # once: environment + numba (decoder ~100x faster)
+uv run sarfocus demo                          # whole chain on a synthetic product, no download
+
+# 1. WHERE and WHEN: what did Sentinel-1 acquire over my area?
+uv run sarfocus search "Toulouse" --start 2025-01-01 --end 2025-06-30 --open
+# 2. pick one (the number in the first column) and download it (free CDSE account)
+uv run sarfocus download 3
+# 3. look, decode, focus
+uv run sarfocus info                          # acquisition time, orbit, footprint, echoes
+uv run sarfocus decode                        # step 0 with its 7 figures
+uv run sarfocus focus --pols hh,hv            # steps 1-6 with their 8 figures -> SLCs
+uv run sarfocus show outputs/<product>/slc_hh.npz
+```
+
+`uv run sarfocus <command> --help` lists every option. Add `--no-plots` to `decode` /
+`focus` when you only want the result, `-q` for less output, `-v` for more.
+
+### Choosing the area: `sarfocus search WHERE`
+
+`WHERE` is one string, the type is guessed:
+
+| You type | Means |
+|----------|-------|
+| `"Toulouse"`, `"Etna"`, `"Svalbard"` | a place name, looked up on OpenStreetMap (its bounding box) |
+| `43.60,1.44` | a point, **latitude,longitude** (the order Google Maps copies) |
+| `43.60,1.44,20km` | a circle of 20 km around the point |
+| `1.2,43.4,1.7,43.8` | a box **west,south,east,north** |
+| `"POLYGON((1 43, 2 43, 2 44, 1 44, 1 43))"` | WKT, lon/lat |
+| `my_area.geojson` | the first polygon of a GeoJSON file (draw one on [geojson.io](https://geojson.io)) |
+
+### Choosing the dates and the product
+
+| Option | Default | |
+|--------|---------|---|
+| `--start`, `--end` | `-1y`, `today` | `YYYY-MM-DD` (end included), or relative: `-30d`, `-6m`, `-2y` |
+| `--mode` | `sm` | `sm` Stripmap (what sarfocus focuses), `iw`, `ew`, `wv`, `any` |
+| `--level` | `raw` | `raw` (Level-0), `slc`, `grd`, `ocn`, `any` |
+| `--orbit` | | `asc` or `desc` |
+| `--relorbit` | | relative orbit: the same viewing geometry comes back every 12 days per satellite, which is what interferometry needs |
+| `--platform` | | `S1A`, `S1C`, `S1A,S1C`... |
+| `--pol` | | `DH` (HH+HV), `DV` (VV+VH), `SH`, `SV` |
+| `--min-coverage` | 0 | keep only products covering this % of your area |
+| `--pick` | | ask right away which products to download |
+
+The search prints a numbered table (✓ = sarfocus can focus it, ● = already downloaded),
+saves it in `data/search.json` (`sarfocus list` shows it again), and draws:
+
+| Output (`outputs/search/`) | What you see |
+|--------|--------------|
+| `search_map.html` | Interactive OpenStreetMap: your area in red, every footprint (blue ascending, orange descending), a clickable table; `--open` opens it |
+| `search_timeline.png` | Every acquisition on a time axis, one row per relative orbit, dot size = share of your area covered, number = what to pass to `download`; acquisitions per month below |
+| `search_footprints.png` | The same footprints as a static plot |
+
+**Stripmap is rare.** Sentinel-1 acquires IW over almost all land; Stripmap only over some
+islands, emergency areas and a few special targets. If a search finds nothing, widen it
+(`--start -3y`, a bigger area) or look with `--mode iw` to see what exists there.
+
+### Downloading: `sarfocus download N [N ...]`
+
+`N` is a number from the last search (or a product name / Id). Searching needs no account,
+downloading needs a free [Copernicus Data Space](https://dataspace.copernicus.eu) one. The
+credentials are taken, in this order, from:
+
+1. `CDSE_USER` / `CDSE_PASS` (and `CDSE_TOTP` for two-factor accounts),
+2. `~/.netrc`: `machine identity.dataspace.copernicus.eu login you@example.com password ...`
+   (`chmod 600 ~/.netrc`), the "set it once" option,
+3. a prompt (the password is not echoed).
+
+It checks the free disk space, shows a progress bar, unzips into `data/` and deletes the zip
+(`--keep-zip` to keep it). Products already in `data/` are skipped. A Stripmap Level-0 product
+is 1-2 GB zipped. (`scripts/fetch_s1_sm_l0.sh` still works, but `sarfocus` does the same and more.)
+
+### Where things go
+
+```
+data/                       downloaded products (*.SAFE) and search.json
+outputs/search/             maps and timeline of the last search
+outputs/<product>/figures/  one PNG per step of decode / focus (the pedagogic part)
+outputs/<product>/slc_<pol>.npz   focused SLC + its metadata
+```
+
+Run `sarfocus` from the repository folder, or point it elsewhere with `--workspace DIR`
+or `SARFOCUS_HOME=DIR`. `data/` and `outputs/` are git-ignored.
+
+### Using an SLC in Python
+
+```python
+from sarfocus.slc import SLC
+slc = SLC.load("outputs/<product>/slc_hh.npz")
+slc.data                    # (n_azimuth, n_range) complex64
+slc.meta                    # wavelength, PRF, pixel spacing, incidence, orbit, footprint, windows...
+amp_db = slc.multilook(4, 1).intensity_db()   # speckle-reduced amplitude
+phase = slc.crop((1000, 1300), (5000, 5300)).phase()
+```
+
+Every number the focusing used travels with the image, so the next steps (interferograms
+between two dates of the same relative orbit, coherence, segmentation: `sarfocus/features/`)
+can start from `SLC` objects without going back to Level-0.
+
+## Installing (local VS Code)
 
 The project is managed with [uv](https://docs.astral.sh/uv/): `pyproject.toml`
 lists the dependencies and the committed `uv.lock` pins their exact versions,
@@ -42,13 +146,13 @@ so everyone (and every machine) gets the same environment.
    ```bash
    git clone https://github.com/matthieuleydier/SAR-focusing.git
    cd SAR-focusing
-   uv sync                      # creates .venv with the package + dev tools (pytest, ipykernel)
-   uv sync --extra fast         # optional: also install numba
+   uv sync --extra fast         # .venv with the package, the `sarfocus` command, numba, pytest, ipykernel
    ```
 3. Run things through `uv run` (no need to activate the venv):
    ```bash
-   uv run pytest                              # point-target + Level-0 decoder tests
-   uv run python examples/01_point_targets.py # writes figures/*.png
+   uv run pytest                              # all tests (the end-to-end ones need the `fast` extra)
+   uv run sarfocus demo                       # writes outputs/S1X_DEMO_RAW/figures/*.png
+   uv run python examples/01_point_targets.py # the textbook version on 3 simulated points
    ```
 4. Open the folder in VS Code: it uses `.venv` and the pytest config from `.vscode/settings.json`.
 
@@ -63,32 +167,20 @@ so everyone (and every machine) gets the same environment.
 
 Commit `pyproject.toml` and `uv.lock` together whenever they change.
 
-## Real Sentinel-1 data
+## The focusing steps in detail
 
-`scripts/fetch_s1_sm_l0.sh` searches the Copernicus Data Space catalogue for a
-recent Stripmap Level-0 product and downloads it into `data/` (free CDSE account needed):
-
-```bash
-export CDSE_USER='you@example.com'
-read -rs CDSE_PASS && export CDSE_PASS     # type your password (not echoed)
-bash scripts/fetch_s1_sm_l0.sh              # newest product, or pass a product Id from the list
-```
-
-If your account uses two-factor authentication, also `export CDSE_TOTP=<6-digit code>`.
-The script stops with the server's message if the login fails, instead of a bare 401.
-
-`data/` and raw products (`*.SAFE`, `*.zip`, `*.dat`) are git-ignored: they are large.
+The examples in `examples/` do the same as `sarfocus decode` / `sarfocus focus` and are
+there to be read and changed; the code of each step is in `sarfocus/pipeline.py`.
 
 ### Decoding it (step 0)
 
 ```bash
-uv sync --extra fast                                   # numba: the decoder runs ~100x faster
-uv run python examples/02_decode_level0.py             # first .SAFE in data/, 4096 echoes from the middle
-uv run python examples/02_decode_level0.py --pol hv --count 8000
+uv run sarfocus decode                                 # newest .SAFE in data/, 4096 echoes from the middle
+uv run sarfocus decode --pol hv --count 8000 --save    # --save: keep the echoes as .npz
 uv run python examples/02_decode_level0.py --demo      # no product? encode + decode a synthetic one
 ```
 
-It prints a summary of the product and writes one figure per sub-step:
+It prints a summary of the product and writes one figure per sub-step in `outputs/<product>/figures/`:
 
 | Figure | What you see |
 |--------|--------------|
@@ -108,7 +200,7 @@ uv sync --extra fast --group crosscheck
 uv run pytest tests/test_level0_crosscheck.py -v
 ```
 
-The decoded echoes are saved to `data/raw_<pol>_<first>_<count>.npz`; load them
+With `--save` the decoded echoes go to `outputs/<product>/raw_<pol>_<first>_<count>.npz`; load them
 with `sarfocus.level0.RawEchoes.load(path)` (data matrix + headers + `RadarParams`).
 
 In Python:
@@ -123,10 +215,10 @@ raw = hh.read_echoes(first=20000, count=4096)   # raw.data: (4096, n_range) comp
 ## Focusing the real product (Range-Doppler Algorithm)
 
 ```bash
-uv sync --extra fast                               # numba: the Level-0 decoder needs it on real data
-uv run python examples/03_focus_stripmap.py        # first .SAFE in data/, HH and HV, 8192 echoes
-uv run python examples/03_focus_stripmap.py --count 12000 --pols hh
-uv run python examples/03_focus_stripmap.py --demo # small synthetic product, no download needed
+uv run sarfocus focus                              # newest .SAFE in data/, all polarisations, 8192 echoes
+uv run sarfocus focus 3 --count 12000 --pols hh    # product #3 of the last search
+uv run sarfocus focus --no-plots                   # only the SLCs
+uv run sarfocus demo                               # small synthetic product, no download needed
 ```
 
 The code is in `src/sarfocus/stripmap/`, one module per idea:
@@ -140,7 +232,7 @@ The code is in `src/sarfocus/stripmap/`, one module per idea:
 | 5 | RCMC: 8-tap sinc interpolation to R0/D(f), with range-dependent Vr | `rda.py` |
 | 6 | Azimuth matched filter exp(+j4πR0(D-1)/λ), Hamming window centred on f_dc, inverse FFT | `rda.py` |
 
-Figures written to `figures/`:
+Figures written to `outputs/<product>/figures/`:
 
 | Figure | What you see |
 |--------|--------------|
@@ -153,7 +245,8 @@ Figures written to `figures/`:
 | `focus_7_slc_<pol>.png` | The SLC amplitude on a ground-range grid, and a full-resolution phase crop |
 | `focus_8_dual_pol.png` | HH, HV and a colour composite (R = HH, G = HV, B = HH/HV) |
 
-The SLCs are saved as `data/slc_<pol>.npy` (complex64, only the fully focused rows), with `data/slc_meta.json`.
+The SLCs are saved as `outputs/<product>/slc_<pol>.npz` (complex64, only the fully focused rows, metadata inside:
+`SLC.load(path)`); `sarfocus show` draws a quick look of one.
 Memory: about two complex matrices of `count x range samples x 8 bytes` at once (8192 x 25000 is about 3.3 GB).
 
 What is simplified for now: Doppler ambiguity assumed 0 (Sentinel-1 is yaw-steered), no secondary range
@@ -164,11 +257,18 @@ faint horizontal lines; on a real, dense scene they are hidden.
 ## Layout
 
 ```
-src/sarfocus/      the package (one module per focusing step + viz)
-examples/          runnable, step-by-step scripts
-tests/             pytest checks on simulated point targets
-scripts/           data download helpers
-data/              your local L0 products (not in git)
-figures/           generated plots (not in git)
-docs/img/          figures shown in this README
+src/sarfocus/
+    cli.py           the `sarfocus` command
+    catalog/         where + when: AOI parsing, Copernicus search and download, maps / timeline
+    level0/          step 0: Level-0 packets -> raw echoes (+ manifest.safe: time, orbit, footprint)
+    stripmap/        steps 1-6 on real data: orbit, Doppler, squinted Range-Doppler Algorithm, plots
+    pipeline.py      the chain as two functions: decode_product, focus_product
+    slc.py           the SLC object (data + metadata): amplitude, phase, multilook, crop, save/load
+    features/        next: interferograms, coherence, segmentation (built on SLC objects)
+    workspace.py     data/ and outputs/ folders
+    (focus.py, simulate.py, rcmc.py, ...: the textbook RDA on simulated point targets)
+examples/            the same steps as readable scripts
+tests/               pytest: simulated targets, decoder, catalogue (offline), whole chain
+scripts/             the original shell download helper
+docs/img/            figures shown in this README
 ```

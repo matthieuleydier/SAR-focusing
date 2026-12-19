@@ -11,7 +11,7 @@ data/*
 *.npz
 *.h5
 
-# Generated figures (keep folder only)
+# Generated figures (older layout)
 figures/*
 !figures/.gitkeep
 
@@ -33,3 +33,6 @@ venv/
 !.vscode/settings.json
 .idea/
 .DS_Store
+
+# Everything sarfocus makes (figures, SLCs, search maps)
+outputs/
