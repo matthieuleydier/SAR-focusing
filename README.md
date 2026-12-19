@@ -20,9 +20,10 @@ intermediate result and has a plot, so you can *see* what each step does.
 | 4 | Azimuth compression | Matched filter on the Doppler phase history, then inverse FFT | `sarfocus/azimuth_compression.py` | ✅ |
 | 5 | SLC products | Amplitude (dB), phase | `sarfocus/slc.py` | ✅ |
 | — | Visualisation | Chirp, every pipeline step (amp + phase), impulse response vs. theory | `sarfocus/viz.py` | ✅ |
+| 1–5 on real data | Stripmap focusing | Orbit → effective velocity, Doppler centroid, squinted RDA on the real echoes, HH/HV SLCs | `sarfocus/stripmap/` | ✅ (see below) |
 
-Next steps on real data: Doppler centroid estimation, secondary range compression,
-using the real orbit/velocity (decoded from the sub-commutated header words).
+Next steps: Doppler ambiguity estimation, secondary range compression, processing the
+whole acquisition block by block, radiometric calibration, geocoding.
 
 ![Impulse response of a focused point target](docs/img/02_impulse_response.png)
 
@@ -118,6 +119,47 @@ hh = Level0Product("data/S1C_S1_RAW__0SDH_....SAFE").open("hh")
 print(hh.summary())
 raw = hh.read_echoes(first=20000, count=4096)   # raw.data: (4096, n_range) complex64
 ```
+
+## Focusing the real product (Range-Doppler Algorithm)
+
+```bash
+uv sync --extra fast                               # numba: the Level-0 decoder needs it on real data
+uv run python examples/03_focus_stripmap.py        # first .SAFE in data/, HH and HV, 8192 echoes
+uv run python examples/03_focus_stripmap.py --count 12000 --pols hh
+uv run python examples/03_focus_stripmap.py --demo # small synthetic product, no download needed
+```
+
+The code is in `src/sarfocus/stripmap/`, one module per idea:
+
+| Step | What happens | Module |
+|------|--------------|--------|
+| 1 | Orbit from the sub-commutated header words, then the effective velocity Vr(range) by placing targets on the WGS84 ellipsoid and fitting their range histories | `orbit.py` |
+| 2 | Range compression with the replica rebuilt from the headers (Hamming taper) | `rda.py` |
+| 3 | Doppler centroid per range block (ACCC), robust polynomial fit | `doppler.py` |
+| 4 | Azimuth FFT: Doppler frequencies unwrapped around f_dc | `rda.py` |
+| 5 | RCMC: 8-tap sinc interpolation to R0/D(f), with range-dependent Vr | `rda.py` |
+| 6 | Azimuth matched filter exp(+j4πR0(D-1)/λ), Hamming window centred on f_dc, inverse FFT | `rda.py` |
+
+Figures written to `figures/`:
+
+| Figure | What you see |
+|--------|--------------|
+| `focus_1_orbit.png` | Ground track, altitude, orbit-fit residuals |
+| `focus_2_geometry.png` | Satellite / ground / effective velocity, incidence angle, a target's range history vs the hyperbola |
+| `focus_3_doppler.png` | Doppler centroid across the swath, azimuth spectra (antenna pattern) |
+| `focus_4_pipeline.png` | Quicklooks of the five stages: raw, range compressed, range-Doppler, RCMC, SLC |
+| `focus_5_target_journey.png` | The brightest scatterer followed through every stage at full resolution, with the predicted migration curve |
+| `focus_6_impulse_response.png` | Range and azimuth cuts through a bright point, against the theoretical resolution |
+| `focus_7_slc_<pol>.png` | The SLC amplitude on a ground-range grid, and a full-resolution phase crop |
+| `focus_8_dual_pol.png` | HH, HV and a colour composite (R = HH, G = HV, B = HH/HV) |
+
+The SLCs are saved as `data/slc_<pol>.npy` (complex64, only the fully focused rows), with `data/slc_meta.json`.
+Memory: about two complex matrices of `count x range samples x 8 bytes` at once (8192 x 25000 is about 3.3 GB).
+
+What is simplified for now: Doppler ambiguity assumed 0 (Sentinel-1 is yaw-steered), no secondary range
+compression, one Vr per range for the whole block, no antenna pattern or radiometric calibration.
+In the `--demo` scene the clutter is sparse, so the -60 dB range sidelobes of the bright points show up as
+faint horizontal lines; on a real, dense scene they are hidden.
 
 ## Layout
 
