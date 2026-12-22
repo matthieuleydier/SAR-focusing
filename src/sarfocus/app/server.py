@@ -15,7 +15,8 @@ Long jobs (download, focus) run in a background thread; the page polls their pro
     POST /api/login             {user, password, totp}: a CDSE token, kept in memory only
     POST /api/reset             forget the last search
     POST /api/download          {index} or {indexes: [...]}  -> {job}  (one after the other)
-    POST /api/focus             {index | indexes | product, pols, count, swaths, bursts, plots} -> {job}
+    POST /api/focus             {index | indexes | product, pols, count, swaths, bursts, plots,
+                                 ring, radius_km, name, buffer, height} -> {job}; ring: focus this area only
     POST /api/demo              {mode}             -> {job}: synthetic product, no download
     GET  /api/modes             what SM, IW, EW, WV are, for the explanations in the page
     GET  /api/jobs/<id>         {state, progress, message, log, result}
@@ -174,16 +175,21 @@ class App:
             self.ws.search_file.unlink()
         return {"ok": True}
 
+    @staticmethod
+    def area_of(b) -> AOI | None:
+        """The area sent by the page: a polygon, or a point with a radius."""
+        if not b.get("ring"):
+            return None
+        ring = [tuple(map(float, p)) for p in b["ring"]]
+        aoi = AOI(ring if len(ring) == 1 or ring[0] == ring[-1] else ring + [ring[0]], b.get("name") or "drawn area")
+        if b.get("radius_km") and aoi.is_point:
+            lon, lat = aoi.ring[0]
+            aoi = AOI.from_point(lat, lon, float(b["radius_km"]), b.get("name"))
+        return aoi
+
     def api_search(self, b):
-        if b.get("where"):
-            aoi = parse_aoi(b["where"])
-        elif b.get("ring"):
-            ring = [tuple(map(float, p)) for p in b["ring"]]
-            aoi = AOI(ring if len(ring) == 1 or ring[0] == ring[-1] else ring + [ring[0]], b.get("name") or "drawn area")
-            if b.get("radius_km") and aoi.is_point:
-                lon, lat = aoi.ring[0]
-                aoi = AOI.from_point(lat, lon, float(b["radius_km"]), b.get("name"))
-        else:
+        aoi = parse_aoi(b["where"]) if b.get("where") else self.area_of(b)
+        if aoi is None:
             raise ValueError("draw an area on the map (or type a place) first")
         platforms = [p.strip() for p in (b.get("platform") or "").split(",") if p.strip()] or None
         products = cdse.search(aoi, start=b.get("start") or "-1y", end=b.get("end") or "today",
@@ -252,6 +258,7 @@ class App:
 
     def api_focus(self, b):
         """Focus one or several downloaded products, one after the other, in one job."""
+        from ..catalog.terrain import terrain_for
         from ..pipeline import focus_product, plot_slc_file
         if b.get("product"):
             safes = [self.ws.find_product(b["product"])]
@@ -271,22 +278,39 @@ class App:
         options = dict(pols=names("pols"), swaths=names("swaths"), count=int(b.get("count") or 8192),
                        bursts=int(b["bursts"]) if b.get("bursts") not in (None, "") else 3,
                        plots=bool(b.get("plots", True)))
+        aoi = self.area_of(b)
+        height = float(b["height"]) if b.get("height") not in (None, "") else None
+        if aoi is not None:
+            options.update(aoi=aoi, buffer=float(b["buffer"]) / 100 if b.get("buffer") not in (None, "") else 0.05)
+            if not 0 <= options["buffer"] <= 1:
+                raise ValueError("the buffer must be between 0 and 100 %")
         n = len(safes)
 
         def run(job):
-            results = []
+            results, skipped = [], []
+            if aoi is not None:
+                options["terrain"] = terrain_for(aoi, height)
             for k, safe in enumerate(safes):
                 if n > 1:
                     log.info(f"===== [{k + 1}/{n}] {safe.name}")
                     job.progress = k / n
                 out = self.ws.output_dir(safe)
-                slcs = focus_product(safe, out_dir=out, **options)
+                try:
+                    slcs = focus_product(safe, out_dir=out, **options)
+                except ValueError as e:                         # e.g. the area is not in this one
+                    if n == 1:
+                        raise
+                    log.warning(f"skipped {safe.name}: {e}")
+                    skipped.append(str(e))
+                    continue
                 figs = out / "figures"
                 for old in figs.glob("slc_*_quicklook.png"):
                     old.unlink()
                 for key in list(slcs)[:6]:                      # a few quick looks are enough
                     plot_slc_file(slcs[key], figs / f"slc_{key}_quicklook.png")
                 results.append(self.focus_result(safe.name))
+            if not results:
+                raise ValueError("no product could be focused: " + "; ".join(skipped))
             last = dict(results[-1])
             last["all"] = results
             return last
@@ -296,7 +320,7 @@ class App:
     def focus_result(self, safe_name):
         figures = self.figures(safe_name)
         return {"product": safe_name, "figures": figures, "captions": self.captions(figures),
-                "slcs": self.slcs_of(safe_name)}
+                "viewers": self.viewers(safe_name), "slcs": self.slcs_of(safe_name)}
 
     def api_demo(self, b):
         from ..pipeline import run_demo
@@ -323,9 +347,15 @@ class App:
         return [f"/files/{f.relative_to(self.ws.outputs).as_posix()}" for f in sorted(d.glob("*.png"))] \
             if d.exists() else []
 
+    def viewers(self, safe_name):
+        """The pages to zoom in the images at full resolution."""
+        d = self.ws.outputs / safe_name.removesuffix(".SAFE") / "fullres"
+        return [f"/files/{f.relative_to(self.ws.outputs).as_posix()}" for f in sorted(d.glob("slc_*.html"))] \
+            if d.exists() else []
+
     def api_figures(self, q):
         figures = self.figures(q["product"])
-        return {"figures": figures, "captions": self.captions(figures)}
+        return {"figures": figures, "captions": self.captions(figures), "viewers": self.viewers(q["product"])}
 
     def api_job(self, job_id):
         job = self.jobs.get(job_id)

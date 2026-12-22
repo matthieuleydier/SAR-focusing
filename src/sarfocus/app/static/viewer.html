@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>sarfocus: full resolution</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; font: 13px/1.4 system-ui, -apple-system, sans-serif; }
+  body { display: flex; flex-direction: column; }
+  #bar { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; padding: 6px 12px; background: #f7f7f5; border-bottom: 1px solid #ddd; }
+  #title { font-weight: 600; overflow-wrap: anywhere; } #where { margin-left: auto; color: #444; font-variant-numeric: tabular-nums; }
+  #view { flex: 1; background: #000; } button { font: inherit; padding: 3px 9px; cursor: pointer; }
+  .leaflet-tile { image-rendering: pixelated; }
+  .num { background: #c0392b; color: #fff; border: 1.5px solid #fff; border-radius: 50%; text-align: center; font: 700 12px/18px system-ui; }
+</style>
+</head>
+<body>
+<div id="bar"><span id="title"></span><button id="all">Whole image</button><button id="one">Full resolution (1:1)</button>
+  <a id="png" download>PNG</a><span id="where">move the mouse over the image</span></div>
+<div id="view"></div>
+<script>
+const I = __INFO__;
+document.getElementById('title').textContent = `${I.title} · ${I.nx} x ${I.ny} pixels`;
+document.getElementById('png').href = I.name + '.png';
+// Map units = SLC samples: x = column, y = line. Lines are stretched so that the ground is not deformed.
+const crs = L.extend({}, L.CRS.Simple, { transformation: new L.Transformation(1, 0, I.aspect, 0) });
+const map = L.map('view', { crs, minZoom: -I.zooms - 1, maxZoom: 4, attributionControl: false, zoomSnap: 0.5 });
+const bounds = L.latLngBounds([0, 0], [I.ny, I.nx]);
+const Tiles = L.TileLayer.extend({ getTileUrl(c) {
+  const z = c.z + I.zooms; return `${I.name}/${z}/${c.x}_${c.y}.jpg`; } });
+new Tiles('', { tileSize: L.point(I.tile, I.tile * I.aspect), minNativeZoom: -I.zooms, maxNativeZoom: 0, minZoom: -I.zooms - 1,
+  maxZoom: 4, bounds, noWrap: true }).addTo(map);
+if (I.outline) L.polyline(I.outline, { color: '#ff4d3d', weight: 2, interactive: false }).addTo(map);
+for (const [k, y, x] of I.corners) L.marker([y, x], { interactive: false, icon: L.divIcon({ className: 'num', html: k, iconSize: [21, 21] }) }).addTo(map);
+map.fitBounds(bounds);
+document.getElementById('all').onclick = () => map.fitBounds(bounds);
+document.getElementById('one').onclick = () => map.setZoom(0);
+
+// position on the ground: bilinear in the grid written by the focusing
+function ground(row, col) {
+  const g = I.grid; if (!g) return null;
+  const n = g.lat.length - 1, m = g.lat[0].length - 1, y = row / (I.ny - 1) * n, x = col / (I.nx - 1) * m;
+  const i = Math.min(n - 1, Math.max(0, Math.floor(y))), j = Math.min(m - 1, Math.max(0, Math.floor(x))), a = y - i, b = x - j;
+  const f = (q) => (1 - a) * ((1 - b) * q[i][j] + b * q[i][j + 1]) + a * ((1 - b) * q[i + 1][j] + b * q[i + 1][j + 1]);
+  return [f(g.lat), f(g.lon)];
+}
+map.on('mousemove', (e) => {
+  const row = Math.floor(e.latlng.lat), col = Math.floor(e.latlng.lng);
+  if (row < 0 || col < 0 || row >= I.ny || col >= I.nx) return;
+  const p = ground(row, col);
+  document.getElementById('where').textContent = `line ${row}, column ${col}` + (I.r0 ? ` · range ${((I.r0 + col * I.dr) / 1e3).toFixed(2)} km` : '')
+    + (p ? ` · ≈ ${p[0].toFixed(4)}, ${p[1].toFixed(4)} (lat, lon)` : '');
+});
+</script>
+</body>
+</html>

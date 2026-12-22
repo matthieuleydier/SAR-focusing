@@ -65,9 +65,12 @@ class Level0File:
         return find_bursts(self.headers)
 
     def read_echoes(self, first: int = 0, count: int | None = None, align: bool = True,
-                    packet_index=None) -> "RawEchoes":
+                    packet_index=None, columns: tuple[float, int] | None = None) -> "RawEchoes":
         """Decode `count` imaging echoes starting at echo number `first`, or exactly the
-        packets in `packet_index` (e.g. one burst, see bursts.py)."""
+        packets in `packet_index` (e.g. one burst, see bursts.py).
+
+        columns=(t_first, n): keep only n range samples, the first one at the two-way time
+        t_first. Everything is decoded, but 1024 echoes at a time: little memory is needed."""
         if packet_index is not None:
             idx = np.asarray(packet_index)
         else:
@@ -79,6 +82,8 @@ class Level0File:
         if not np.isin(h["baq_mode"], (12, 13, 14)).all():
             raise NotImplementedError(f"BAQ modes {np.unique(h['baq_mode'])}: only FDBAQ is handled here")
         fs = float(np.median(h["fs_hz"]))
+        if columns is not None:
+            return self._read_columns(h, idx, fs, *columns)
         t0 = h["first_sample_time_s"].min()
         cols = np.round((h["first_sample_time_s"] - t0) * fs).astype(np.int64) if align else None
         if not fdbaq.HAVE_NUMBA:
@@ -89,6 +94,24 @@ class Level0File:
         return RawEchoes(data=data, headers=h, brc=brc, thidx=thidx, first_sample_time_s=t0,
                          params=radar_params(h, *data.shape[::-1], t0), packet_index=idx,
                          decode_errors=int(bad.sum()))
+
+    def _read_columns(self, h, idx, fs, t0: float, n: int, chunk: int = 1024) -> "RawEchoes":
+        nb = int(-(-h["nq"].max() // fdbaq.FDBAQ_BLOCK))
+        data = np.zeros((idx.size, n), np.complex64)
+        brc, thidx = np.zeros((idx.size, nb), np.uint8), np.zeros((idx.size, nb), np.uint8)
+        errors = 0
+        for a in range(0, idx.size, chunk):
+            rows = slice(a, a + chunk)
+            part = packets.select(h, rows)
+            start = np.round((part["first_sample_time_s"] - t0) * fs).astype(np.int64)      # column of each echo
+            d, b, th, used = fdbaq.decode_fdbaq_lines(self.buf, part, start - start.min())
+            lo, hi = max(0, int(start.min())), min(n, int(start.min()) + d.shape[1])
+            if hi > lo:
+                data[rows, lo:hi] = d[:, lo - start.min():hi - start.min()]
+            brc[rows, :b.shape[1]], thidx[rows, :b.shape[1]] = b, th
+            errors += int((used != part["packet_length"] - packets.HEADER_BYTES).sum())
+        return RawEchoes(data=data, headers=h, brc=brc, thidx=thidx, first_sample_time_s=t0,
+                         params=radar_params(h, n, idx.size, t0), packet_index=idx, decode_errors=errors)
 
 
 @dataclass

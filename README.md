@@ -24,8 +24,8 @@ intermediate result and has a plot, so you can *see* what each step does.
 | 1–9 | IW and EW focusing (TOPS) | The beam rotates: unfold the Doppler, focus each burst, stitch bursts and sub-swaths | `sarfocus/tops/` | ✅ ([below](#the-other-modes-iw-ew-and-wv)), simulated data only so far |
 | 1–6 | WV focusing | Each vignette is a small Stripmap image, plus its swell spectrum | `sarfocus/wave.py` | ✅ simulated data only so far |
 
-Next steps: Doppler ambiguity estimation, secondary range compression, processing the
-whole acquisition block by block, radiometric calibration, geocoding.
+Next steps: Doppler ambiguity estimation, secondary range compression, radiometric
+calibration, putting the image on the map (geocoding).
 
 ![Impulse response of a focused point target](docs/img/02_impulse_response.png)
 
@@ -45,7 +45,7 @@ uv run sarfocus download 3
 # 3. look, decode, focus
 uv run sarfocus info                          # acquisition time, orbit, footprint, echoes
 uv run sarfocus decode                        # step 0 with its 7 figures
-uv run sarfocus focus --pols hh,hv            # focus it, whatever its mode, one figure per step -> SLCs
+uv run sarfocus focus --pols hh,hv            # focus your area (+5 %), one figure per step -> SLCs + full resolution pictures
 uv run sarfocus show outputs/<product>/slc_hh.npz   # IW / EW / WV: one file per beam, slc_vv_iw1.npz...
 ```
 
@@ -74,7 +74,9 @@ A page with three columns: the controls, the map, the results.
    the results and the selection.
 5. **Download** (asks for your CDSE login once if it is not in the environment / `~/.netrc`;
    kept in memory only), then **Focus**: progress bar, the step-by-step log, and every figure of
-   the focusing in a gallery, with a caption. The options follow the mode: number of echoes in
+   the focusing in a gallery, with a caption. **Only my area** (ticked) focuses the area drawn on the
+   map plus a buffer, and the image opens in a viewer where you can zoom down to the single pixel.
+   Without it, the options follow the mode: number of echoes in
    Stripmap, sub-swaths and bursts in IW / EW, vignettes in WV. Under the buttons, a line says
    why Focus is not available (not downloaded yet, not a Level-0 product, a focusing already
    running), and errors pop up at the top of the page.
@@ -138,12 +140,47 @@ It checks the free disk space, shows a progress bar, unzips into `data/` and del
 (`--keep-zip` to keep it). Products already in `data/` are skipped. A Stripmap Level-0 product
 is 1-2 GB zipped. (`scripts/fetch_s1_sm_l0.sh` still works, but `sarfocus` does the same and more.)
 
+### Focusing only your area, at full resolution
+
+```bash
+uv run sarfocus focus 3                                  # product #3 of the last search: the area you searched, + 5 %
+uv run sarfocus focus --aoi "43.60,1.44,10km" --buffer 10   # another area, another buffer
+uv run sarfocus focus --aoi none                         # no area: a block in the middle of the acquisition
+```
+
+A radar image has no longitude or latitude: its axes are the *azimuth time* (when the satellite passed
+beside the target, at zero Doppler) and the *slant range* (how far it was). So the area is first
+**SAR-coded**: each of its points is placed in the radar image with the orbit and the height of the
+ground. Then only the echoes, bursts and range samples it needs are focused.
+
+![SAR-coding an area: on the map, zero Doppler, in the radar image](docs/img/06_sar_coding.png)
+
+![The area in the focused image, and a zoom at full resolution](docs/img/07_aoi_image.jpg)
+
+| Output | |
+|--------|---|
+| `slc_<pol>.npz` | the complex image, never averaged, with the outline of the area and a grid of longitudes / latitudes |
+| `fullres/slc_<pol>.png` | its amplitude, **one pixel = one sample** |
+| `fullres/slc_<pol>.html` | the same in a browser page to zoom in, with the outline and the position under the mouse |
+| `figures/focus_0_aoi.png`, `focus_9_aoi_<pol>.png` | the two figures above |
+
+- The image stays in radar geometry: your rectangle looks rotated, and mirrored compared to a map (first
+  line on top, near range on the left). The numbers of the corners are the same in every figure.
+- **Height matters**: 1000 m of relief move a point by ~800 m towards the radar. The heights come from public
+  terrain tiles (AWS; only tile numbers are sent); `--height 150` sets one height and downloads nothing.
+- The log compares the orbit with the footprint of the manifest ("orbit check"): a few km is normal,
+  more than 50 km means that the position of the area should not be trusted.
+- Long areas are focused in blocks, about 3 GB of memory at most plus the image itself.
+
+The code: `geocode.py` (map -> radar), `catalog/terrain.py` (heights), `fullres.py` (pictures).
+
 ### Where things go
 
 ```
 data/                       downloaded products (*.SAFE) and search.json
 outputs/search/             maps and timeline of the last search
 outputs/<product>/figures/  one PNG per step of decode / focus (the pedagogic part)
+outputs/<product>/fullres/  the image with every pixel: PNG, and a page to zoom in it
 outputs/<product>/slc_<pol>.npz   focused SLC + its metadata (Stripmap)
 outputs/<product>/slc_<pol>_<beam>.npz   the same in IW / EW (iw1, iw2...) and WV, one per sub-swath or vignette
 ```
@@ -287,6 +324,9 @@ Figures written to `outputs/<product>/figures/`:
 | `focus_7_slc_<pol>.png` | The SLC amplitude on a ground-range grid, and a full-resolution phase crop |
 | `focus_8_dual_pol.png` | HH, HV and a colour composite (R = HH, G = HV, B = HH/HV) |
 
+(The commands above focus a block of echoes only when no area is known, see
+[your area](#focusing-only-your-area-at-full-resolution).)
+
 The SLCs are saved as `outputs/<product>/slc_<pol>.npz` (complex64, only the fully focused rows, metadata inside:
 `SLC.load(path)`); `sarfocus show` draws a quick look of one.
 Memory: about two complex matrices of `count x range samples x 8 bytes` at once (8192 x 25000 is about 3.3 GB).
@@ -373,6 +413,8 @@ src/sarfocus/
     wave.py          WV: vignettes and swell spectrum
     demo.py          synthetic products of every mode
     pipeline.py      the chain as two functions: decode_product, focus_product (any mode)
+    geocode.py       an area on the map -> its place in the radar image (SAR-coding)
+    fullres.py       the SLC as a picture, one pixel per sample, and its zoom page
     slc.py           the SLC object (data + metadata): amplitude, phase, multilook, crop, save/load
     features/        next: interferograms, coherence, segmentation (built on SLC objects)
     workspace.py     data/ and outputs/ folders

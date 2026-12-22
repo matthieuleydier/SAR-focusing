@@ -148,14 +148,34 @@ def cmd_decode(a, ws: Workspace):
                    out_dir=out if a.save else None, plots=not a.no_plots, swath=a.swath)
 
 
+def _focus_aoi(a, ws: Workspace, safe):
+    """The area to focus: --aoi, else the area of the last search if this product comes from it."""
+    from .catalog import load_results, parse_aoi
+    if a.aoi:
+        return None if a.aoi.lower() == "none" else parse_aoi(a.aoi)
+    if a.first is not None or a.count is not None or a.bursts is not None or not ws.search_file.exists():
+        return None
+    products, aoi, _ = load_results(ws.search_file)
+    if aoi is None or not any(ws.safe_for(p.name) == safe for p in products):
+        return None
+    log.info(f"focusing only the area of the last search, {aoi.name} (--aoi none: a block in the middle instead)")
+    return aoi
+
+
 def cmd_focus(a, ws: Workspace):
+    from .catalog.terrain import terrain_for
     from .pipeline import focus_product
     safe = ws.find_product(a.product)
     out = ws.output_dir(safe)
-    slcs = focus_product(safe, pols=a.pols.split(",") if a.pols else None, first=a.first, count=a.count,
+    aoi = _focus_aoi(a, ws, safe)
+    slcs = focus_product(safe, pols=a.pols.split(",") if a.pols else None, first=a.first, count=a.count or 8192,
                          range_window=a.range_window, azimuth_window=a.azimuth_window, out_dir=out,
                          plots=not a.no_plots, swaths=a.swaths.split(",") if a.swaths else None,
-                         bursts=a.bursts)
+                         bursts=3 if a.bursts is None else a.bursts, aoi=aoi, buffer=a.buffer / 100,
+                         terrain=terrain_for(aoi, a.height) if aoi else None, fullres=not a.no_fullres)
+    if not a.no_fullres:
+        log.info("\nfull resolution, to open in a browser: "
+                 + ", ".join(str(out / "fullres" / f"slc_{k}.html") for k in slcs))
     log.info(f"\nSLCs in {out}: " + ", ".join(f"slc_{p}.npz {s.shape}" for p, s in slcs.items()))
     log.info(f"next: `sarfocus show {out / ('slc_' + next(iter(slcs)) + '.npz')}`, or in Python: "
              "from sarfocus.slc import SLC; slc = SLC.load(...)")
@@ -247,7 +267,7 @@ def build_parser() -> argparse.ArgumentParser:
     def product_args(p, count):
         p.add_argument("product", nargs="?", help="path, name or search number (default: newest .SAFE in data/)")
         p.add_argument("--first", type=int, help="Stripmap: first echo (default: a block centred in the acquisition)")
-        p.add_argument("--count", type=int, default=count, help=f"Stripmap: number of echoes (default {count})")
+        p.add_argument("--count", type=int, default=count, help=f"Stripmap: number of echoes (default {count or 8192})")
         p.add_argument("--no-plots", action="store_true", help="skip the pedagogic figures (faster)")
 
     p = add("decode", cmd_decode, "step 0: decode Level-0 echoes and plot every sub-step")
@@ -257,10 +277,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--save", action="store_true", help="save the decoded echoes to raw_<pol>_<first>_<count>.npz")
 
     p = add("focus", cmd_focus, "focus into SLC images, whatever the mode (SM, IW, EW, WV)")
-    product_args(p, 8192)
+    product_args(p, None)
+    p.add_argument("--aoi", metavar="WHERE", help="focus only this area: same syntax as `search`. Default: the area of the "
+                   "last search, if the product comes from it. none: a block in the middle of the acquisition")
+    p.add_argument("--buffer", type=float, default=5, help="margin around the area, in %% of its size (default 5)")
+    p.add_argument("--height", type=float, help="height of the terrain in m (default: downloaded for the area)")
+    p.add_argument("--no-fullres", action="store_true", help="don't write the full resolution pictures")
     p.add_argument("--pols", help="comma separated, e.g. hh,hv (default: all)")
     p.add_argument("--swaths", help="IW / EW / WV: comma separated, e.g. iw1,iw2 (default: all)")
-    p.add_argument("--bursts", type=int, default=3,
+    p.add_argument("--bursts", type=int,
                    help="IW / EW: bursts per sub-swath; WV: vignettes per beam (default 3, 0 = all)")
     p.add_argument("--range-window", default="hamming", help="hamming, kaiser2.5 or none")
     p.add_argument("--azimuth-window", default="hamming", help="hamming, kaiser2.5 or none")

@@ -110,9 +110,23 @@ def share_lines(prepared: list[PreparedBurst], max_gap: int = 200) -> list[int]:
     return overlaps
 
 
+def bursts_for_window(l0, window, swaths=None) -> list[Burst]:
+    """The complete bursts that see a geocode.RadarWindow. When one sub-swath contains the
+    whole range of the area, the overlapping neighbours are left out."""
+    from ..geocode import acquisition_boxes
+    bursts = select_bursts(l0.bursts(), swaths)
+    boxes = {(b.name, b.number): b for b in acquisition_boxes(l0)}
+    seen = [b for b in bursts if (b.swath, b.number) in boxes and boxes[b.swath, b.number].overlap(window) > 0]
+    whole = {b.swath for b in seen if boxes[b.swath, b.number].r0 <= window.r0 and boxes[b.swath, b.number].r1 >= window.r1}
+    return [b for b in seen if not whole or b.swath == min(whole)]
+
+
 def focus_tops(product: Level0Product, pols, manifest: dict, clock, swaths=None, bursts: int | None = 3,
-               range_window="hamming", azimuth_window="hamming", out_dir=None, fig: Path | None = None) -> dict:
-    """Focus an IW or EW product. Returns {"vv_iw1": SLC, ...}, one per polarisation and sub-swath."""
+               range_window="hamming", azimuth_window="hamming", out_dir=None, fig: Path | None = None,
+               window=None) -> dict:
+    """Focus an IW or EW product. Returns {"vv_iw1": SLC, ...}, one per polarisation and sub-swath.
+    `window` (a geocode.RadarWindow): only the bursts, lines and columns of this area."""
+    from ..geocode import geolocation_grid
     from ..stripmap import viz as sviz
     from . import viz
 
@@ -123,16 +137,19 @@ def focus_tops(product: Level0Product, pols, manifest: dict, clock, swaths=None,
     l0 = product.open(pols[0])
     mode = MODES[l0.mode]
     every = l0.bursts()
-    chosen = select_bursts(every, swaths, bursts)
+    chosen = select_bursts(every, swaths, bursts) if window is None else bursts_for_window(l0, window, swaths)
     if not chosen:
-        raise ValueError(f"no complete burst found in {product.path.name}")
+        raise ValueError(f"no complete burst found in {product.path.name}"
+                         + (f" over {window.name!r}" if window else ""))
     names = sorted({b.swath for b in chosen})
     clock(f"{mode.key}: {len(every)} bursts in the file, focusing {len(chosen)} "
           f"({', '.join(f'{sum(b.swath == n for b in chosen)} x {n}' for n in names)}) in {len(pols)} polarisation(s)")
     pvt = orbit.decode_pvt(l0.headers)
     orb = orbit.Orbit.from_pvt(pvt)
     clock(f"orbit: {pvt['t'].size} PVT records")
-    t_grid, step = chosen[0].t_start, mode.azimuth_step_s
+    step = mode.azimuth_step_s
+    # a grid counted from the first burst of the file: the same lines whatever part is focused
+    t_grid = every[0].t_start + round((chosen[0].t_start - every[0].t_start) / step) * step
     demo_swath = names[0]                                     # the sub-swath followed in the figures
 
     slcs, views = {}, {}
@@ -140,7 +157,8 @@ def focus_tops(product: Level0Product, pols, manifest: dict, clock, swaths=None,
     for ip, pol in enumerate(pols):
         if ip:
             l0 = product.open(pol)
-            chosen = select_bursts(l0.bursts(), swaths, bursts)
+            chosen = select_bursts(l0.bursts(), swaths, bursts) if window is None \
+                else bursts_for_window(l0, window, swaths)
         for name in names:
             mine = [b for b in chosen if b.swath == name]
             tag = f"{pol.upper()} {name}"
@@ -158,6 +176,14 @@ def focus_tops(product: Level0Product, pols, manifest: dict, clock, swaths=None,
                 for p in prepared:
                     p.geom.fdc = np.interp(p.geom.ranges(), prepared[0].geom.ranges(), fdc)
                 overlaps = share_lines(prepared)
+                if window is not None:                         # only the lines of the area
+                    a, b = int(np.ceil((window.t0 - t_grid) / step)), int(np.floor((window.t1 - t_grid) / step)) + 1
+                    for p in prepared:
+                        p.lines = max(a, p.lines[0]), min(b, p.lines[1])
+                    prepared = [p for p in prepared if p.lines[1] - p.lines[0] > 1]
+                    if not prepared:
+                        clock(f"{tag}: no complete line over the area, skipped")
+                        continue
                 prepared_all[name] = prepared
                 g, c = prepared[0].geom, prepared[0].check
                 clock(f"{tag}: beam Doppler sweeps {abs(g.ks) * g.duration:.0f} Hz per burst = "
@@ -167,7 +193,12 @@ def focus_tops(product: Level0Product, pols, manifest: dict, clock, swaths=None,
                     clock(f"{tag}: consecutive bursts overlap by {min(overlaps)}..{max(overlaps)} lines")
                     if min(overlaps) < 0:
                         log.warning(f"  {tag}: a few lines between bursts are only partly illuminated")
+            if name not in prepared_all:
+                continue
             prepared = prepared_all[name]
+            if window is not None:
+                kept = {p.burst.number for p in prepared}
+                mine = [b for b in mine if b.number in kept]
             if [p.burst.n_echoes for p in prepared] != [b.n_echoes for b in mine]:
                 log.warning(f"  {tag}: not the same echoes as in {pols[0].upper()}, geometry reused anyway")
 
@@ -175,6 +206,15 @@ def focus_tops(product: Level0Product, pols, manifest: dict, clock, swaths=None,
             first_line, last_line = prepared[0].lines[0], prepared[-1].lines[1]
             # the last columns are lost: the far part of their migration is outside the window
             n_rg = max(1, min(p.geom.v_eff.size - focus.column_margin(p.geom) for p in prepared))
+            col0 = 0
+            if window is not None:                             # only the columns of the area
+                g = prepared[0].geom
+                col0 = max(0, int(np.floor((window.r0 - g.r_first) / g.range_pixel)))
+                n_rg = min(n_rg, int(np.ceil((window.r1 - g.r_first) / g.range_pixel)) + 1) - col0
+                if n_rg < 2:
+                    clock(f"{tag}: the area is outside the image, skipped")
+                    del prepared_all[name]
+                    continue
             image = np.zeros((last_line - first_line, n_rg), np.complex64)
             for p, b in zip(prepared, mine):
                 raw, rc, _ = read_burst(l0, b, range_window)
@@ -186,23 +226,30 @@ def focus_tops(product: Level0Product, pols, manifest: dict, clock, swaths=None,
                 lines = np.arange(*p.lines) - p.line0
                 r_first = raw.range_axis()[0]
                 shift = int(round((r_first - prepared[0].geom.r_first) / p.geom.range_pixel))
-                img = focus.focus_burst(rc, p.geom, lines, taper)
                 a = p.lines[0] - first_line
-                lo, hi = max(0, shift), min(n_rg, shift + img.shape[1])     # listening window moved (SWST)
-                image[a:a + lines.size, lo:hi] = img[:, lo - shift:hi - shift]
+                # columns of the output that this burst has: the listening window can move (SWST)
+                lo, hi = max(col0, shift), min(col0 + n_rg, shift + rc.shape[1])
+                image[a:a + lines.size, lo - col0:hi - col0] = focus.focus_burst(
+                    rc, p.geom, lines, taper, slice(lo - shift, hi - shift))
                 clock(f"{tag}: burst {b.number} focused, {b.n_echoes} pulses -> {lines.size} lines")
                 if fig and ip == 0 and name == demo_swath and p is prepared[len(prepared) // 2]:
-                    _burst_figures(viz, save, fig, raw, rc, p, taper, clock)
+                    _burst_figures(viz, save, fig, raw, rc, p, taper, clock, slice(lo - shift, hi - shift))
 
             slc = _make_slc(image, prepared, product, manifest, mode, pol, name, range_window, azimuth_window,
-                            t_grid + first_line * step)
+                            t_grid + first_line * step, col0)
+            if window is not None:
+                slc.meta["aoi"] = window.meta()
+            slc.meta["geolocation_grid"] = geolocation_grid(orb, slc.meta, slc.shape, window.height if window else 0.0)
             slcs[f"{pol}_{name.lower()}"] = slc
             views.setdefault(pol, {})[name] = viz.ground_view(slc, prepared[len(prepared) // 2].geo, orb)
             if out_dir:
                 path = slc.save(Path(out_dir) / f"slc_{pol}_{name.lower()}.npz")
                 clock(f"{tag}: SLC {slc.shape} saved to {path}")
 
+    if not slcs:
+        raise ValueError(f"{window.name!r} is at the very edge of this acquisition: nothing can be fully focused")
     if fig:
+        demo_swath = demo_swath if demo_swath in prepared_all else next(iter(prepared_all))
         mid = prepared_all[demo_swath][len(prepared_all[demo_swath]) // 2]
         save(viz.plot_scan(mode, every, chosen, prepared_all, orb), fig / "focus_0_scan.png")
         save(sviz.plot_orbit(orb, pvt, np.array([chosen[0].t_start, chosen[-1].t_stop]), mid.geo),
@@ -218,11 +265,14 @@ def focus_tops(product: Level0Product, pols, manifest: dict, clock, swaths=None,
     return slcs
 
 
-def _burst_figures(viz, save, fig, raw, rc, p: PreparedBurst, taper, clock):
+def _burst_figures(viz, save, fig, raw, rc, p: PreparedBurst, taper, clock, area: slice):
     """The two figures that follow one burst through every step."""
     g = p.geom
     lines = g.lines()
-    _, col = rda.brightest_point(rc, 0, min(64, rc.shape[1] // 8))
+    if area.stop - area.start < rc.shape[1] // 2:                  # follow a point of the area
+        col = area.start + rda.brightest_point(rc[:, area])[1]
+    else:
+        _, col = rda.brightest_point(rc, 0, min(64, rc.shape[1] // 8))
     a = int(np.clip(col - 128, 0, max(0, rc.shape[1] - 256)))
     cols = slice(a, min(rc.shape[1], a + 256))
     st: dict = {"raw": raw.data[:, cols], "range_compressed": rc[:, cols]}
@@ -233,7 +283,8 @@ def _burst_figures(viz, save, fig, raw, rc, p: PreparedBurst, taper, clock):
     clock(f"figures of burst {p.burst.swath}#{p.burst.number}")
 
 
-def _make_slc(image, prepared, product, manifest, mode, pol, name, range_window, azimuth_window, t_line0) -> SLC:
+def _make_slc(image, prepared, product, manifest, mode, pol, name, range_window, azimuth_window, t_line0,
+              col0: int = 0) -> SLC:
     mid = prepared[len(prepared) // 2]
     g, geo = mid.geom, mid.geo
     v_ground = float(np.median(geo.v_ground))
@@ -243,9 +294,10 @@ def _make_slc(image, prepared, product, manifest, mode, pol, name, range_window,
     return SLC(image, {
         "product": product.path.name, "mode": mode.key, "swath": name, "polarisation": pol,
         "wavelength_m": g.wavelength, "prf_hz": 1 / g.line_step, "pulse_prf_hz": g.prf, "fs_hz": g.fs,
-        "r_first_m": prepared[0].geom.r_first, "range_pixel_m": g.range_pixel,
+        "r_first_m": prepared[0].geom.r_first + col0 * g.range_pixel, "range_pixel_m": g.range_pixel,
         "azimuth_pixel_m": v_ground * g.line_step,
-        "incidence_deg": [float(geo.incidence_deg[0]), float(geo.incidence_deg[-1])],
+        "incidence_deg": [float(np.interp(prepared[0].geom.r_first + c * g.range_pixel, geo.slant_range, geo.incidence_deg))
+                          for c in (col0, col0 + image.shape[1] - 1)],
         "azimuth_time_s": float(t_line0),
         "doppler_centroid_hz": [float(min(p.geom.fdc.min() for p in prepared)),
                                 float(max(p.geom.fdc.max() for p in prepared))],

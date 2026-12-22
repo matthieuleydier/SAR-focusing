@@ -275,11 +275,14 @@ def focus_block(rc: np.ndarray, g: BurstGeometry, cols: slice, lines=None, taper
     return img
 
 
-def focus_burst(rc: np.ndarray, g: BurstGeometry, lines=None, taper: float = 0.54) -> np.ndarray:
-    """One focused burst: (output lines, columns) complex64, block of columns after block."""
+def focus_burst(rc: np.ndarray, g: BurstGeometry, lines=None, taper: float = 0.54,
+                cols: slice | None = None) -> np.ndarray:
+    """One focused burst: (output lines, columns) complex64, block of columns after block.
+    `cols`: only these columns (default: all)."""
     lines = g.lines() if lines is None else lines
-    out = np.empty((lines.size, rc.shape[1]), np.complex64)
-    for a in range(0, rc.shape[1], COLUMNS):
-        cols = slice(a, min(rc.shape[1], a + COLUMNS))
-        out[:, cols] = focus_block(rc, g, cols, lines, taper)
+    start, stop = (0, rc.shape[1]) if cols is None else (cols.start, cols.stop)
+    out = np.empty((lines.size, stop - start), np.complex64)
+    for a in range(start, stop, COLUMNS):
+        block = slice(a, min(stop, a + COLUMNS))
+        out[:, block.start - start:block.stop - start] = focus_block(rc, g, block, lines, taper)
     return out
