@@ -118,3 +118,95 @@ def test_modes_and_demo(server, monkeypatch):
     assert j["state"] == "done", j["log"]
     (fig,) = j["result"]["figures"]
     assert "unfolding the Doppler" in j["result"]["captions"][fig] and call(base + fig)[1] == b"png"
+
+
+# ----------------------------------------------------------------------------- fixes for Matthieu's report
+def wait(base, job, timeout=30):
+    import time
+    for _ in range(int(timeout / 0.1)):
+        j = json.loads(call(base + f"/api/jobs/{job['id']}")[1])
+        if j["state"] != "running":
+            return j
+        time.sleep(0.1)
+    raise AssertionError("job still running")
+
+
+def test_typing_in_the_place_box_is_not_blocked(server):
+    """An inline `onkeydown = e => e.key === 'Enter' && ...` returns false for every other key,
+    which cancels the key press: nothing could be typed."""
+    page = call(server[0] + "/")[1].decode()
+    assert "onkeydown" not in page and "addEventListener('keydown'" in page
+
+
+def test_geocode_lists_several_matches(server, monkeypatch):
+    from sarfocus.catalog import aoi
+    monkeypatch.setattr(aoi, "geocode", lambda q, limit=5, timeout=20: [
+        aoi.AOI.from_bbox(1.3, 43.5, 1.6, 43.7, "Toulouse, France"), aoi.AOI.from_point(30, -80, 5, "Toulouse, USA")])
+    r = json.loads(call(server[0] + "/api/geocode?q=Toulouse")[1])
+    assert [h["name"] for h in r["results"]] == ["Toulouse, France", "Toulouse, USA (r=5 km)"]
+    assert r["name"] == "Toulouse, France" and len(r["ring"]) == 5
+
+
+def test_geocode_falls_back_to_photon(monkeypatch):
+    from sarfocus.catalog import aoi
+    def get(url, timeout):
+        if "nominatim" in url:
+            raise OSError("blocked")
+        return {"features": [{"geometry": {"coordinates": [1.44, 43.6]},
+                              "properties": {"name": "Toulouse", "country": "France", "extent": [1.35, 43.67, 1.52, 43.53]}}]}
+    monkeypatch.setattr(aoi, "_get", get)
+    hit = aoi.geocode("Toulouse")[0]
+    assert hit.name == "Toulouse, France" and hit.bounds == (1.35, 43.53, 1.52, 43.67)
+
+
+def test_reset_forgets_the_search(server, tmp_path):
+    base, _ = server
+    call(base + "/api/search", {"ring": [[1.44, 43.6]], "radius_km": 10})
+    assert (tmp_path / "data" / "search.json").exists()
+    assert call(base + "/api/reset", {})[0] == 200
+    st = json.loads(call(base + "/api/state")[1])
+    assert st["last_search"]["products"] == [] and not (tmp_path / "data" / "search.json").exists()
+
+
+def test_download_several_then_focus_is_possible(server, tmp_path, monkeypatch):
+    base, app = server
+    monkeypatch.setattr(cdse, "access_token", lambda *a, **k: "TOKEN")
+    monkeypatch.setenv("CDSE_USER", "u")
+    monkeypatch.setenv("CDSE_PASS", "p")
+    got = []
+
+    def fake_download(p, dest, unzip=True, keep_zip=False, token=None, progress=None):
+        # the folder inside the zip ends with another product id than the catalogue name
+        safe = dest / (p.name.removesuffix(".SAFE").rsplit("_", 1)[0] + "_FFFF.SAFE")
+        safe.mkdir(parents=True)
+        progress(50, 100, 0)
+        got.append(p.name)
+        return safe
+
+    monkeypatch.setattr(cdse, "download", fake_download)
+    rows = json.loads(call(base + "/api/search", {"ring": [[1.44, 43.6]], "radius_km": 10})[1])["products"]
+    code, job = call(base + "/api/download", {"indexes": [2, 5, 2]})
+    assert code == 200
+    j = wait(base, json.loads(job))
+    assert j["state"] == "done" and got == [rows[2]["name"], rows[5]["name"]]           # once each, in order
+    assert [d["index"] for d in j["result"]["downloaded"]] == [2, 5]
+    st = json.loads(call(base + "/api/state")[1])["last_search"]["products"]
+    assert [p["downloaded"] for p in st[:6]] == [False, False, True, False, False, True]
+    assert st[2]["safe"].endswith("_FFFF.SAFE")
+    assert app.ws.find_product("2").name.endswith("_FFFF.SAFE")                       # what Focus uses
+    # downloading them again does nothing
+    j = wait(base, json.loads(call(base + "/api/download", {"indexes": [2, 5]})[1]))
+    assert j["state"] == "done" and len(got) == 2
+    # focusing one that is not downloaded says why, at once
+    code, r = call(base + "/api/focus", {"indexes": [2, 3]})
+    assert code == 404 and b"#3 is not downloaded yet" in r
+
+
+def test_workspace_safe_for(tmp_path):
+    ws = Workspace.default(tmp_path)
+    name = "S1A_IW_RAW__0SDV_20250101T171504_20250101T171529_057187_070A2B_1234.SAFE"
+    assert ws.safe_for(name) is None
+    (ws.data / "S1A_IW_RAW__0SDV_20250101T171504_20250101T171529_057187_070A2B_9F3C.SAFE").mkdir(parents=True)
+    assert ws.safe_for(name).name.endswith("_9F3C.SAFE")
+    (ws.data / name).mkdir()
+    assert ws.safe_for(name).name == name                                             # exact match first

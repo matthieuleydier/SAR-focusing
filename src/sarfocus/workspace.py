@@ -39,6 +39,18 @@ class Workspace:
     def products(self) -> list[Path]:
         return sorted(p for p in self.data.glob("*.SAFE") if p.is_dir())
 
+    def safe_for(self, name: str) -> Path | None:
+        """The downloaded .SAFE of a catalogue product, if any. The folder inside the zip
+        can differ from the catalogue name in its last field (the 4-character product id),
+        so match on everything before it too."""
+        stem = name.removesuffix(".SAFE").removesuffix(".zip")
+        exact = self.data / (stem + ".SAFE")
+        if exact.is_dir():
+            return exact
+        key = stem.rsplit("_", 1)[0] if stem.count("_") >= 8 else stem
+        cand = [q for q in self.products() if q.name.removesuffix(".SAFE").rsplit("_", 1)[0] == key]
+        return cand[0] if len(cand) == 1 else None
+
     def output_dir(self, safe) -> Path:
         d = self.outputs / Path(safe).name.removesuffix(".SAFE")
         (d / "figures").mkdir(parents=True, exist_ok=True)
@@ -59,11 +71,13 @@ class Workspace:
         if ref.isdigit() and self.search_file.exists():
             from .catalog import load_results
             products, *_ = load_results(self.search_file)
+            if int(ref) >= len(products):
+                raise FileNotFoundError(f"the last search has {len(products)} products, no #{ref}")
             name = products[int(ref)].name
-            p = self.data / (name.removesuffix(".SAFE") + ".SAFE")
-            if p.exists():
-                return p
-            raise FileNotFoundError(f"#{ref} ({name}) is not downloaded yet: `sarfocus download {ref}`")
+            found = self.safe_for(name)
+            if found is not None:
+                return found
+            raise FileNotFoundError(f"#{ref} ({name}) is not in {self.data} yet: download it first")
         cand = [q for q in self.products() if ref.removesuffix(".SAFE") in q.name]
         if len(cand) == 1:
             return cand[0]

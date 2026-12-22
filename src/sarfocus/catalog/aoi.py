@@ -25,6 +25,7 @@ from pathlib import Path
 
 EARTH_RADIUS_KM = 6371.0
 NOMINATIM = "https://nominatim.openstreetmap.org/search"
+PHOTON = "https://photon.komoot.io/api/"
 USER_AGENT = "sarfocus (educational SAR processor)"
 
 _NUM = r"[-+]?\d+(?:\.\d*)?"
@@ -86,19 +87,8 @@ class AOI:
 
     @classmethod
     def from_place(cls, query: str, timeout: float = 20) -> "AOI":
-        """Geocode a place name with OpenStreetMap Nominatim; uses the place's bounding box."""
-        url = NOMINATIM + "?" + urllib.parse.urlencode({"q": query, "format": "jsonv2", "limit": 1})
-        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            hits = json.load(r)
-        if not hits:
-            raise ValueError(f"place not found on OpenStreetMap: {query!r}")
-        h = hits[0]
-        south, north, west, east = map(float, h["boundingbox"])
-        label = h.get("display_name", query).split(",")[0]
-        if east - west < 1e-3 or north - south < 1e-3:          # a node: give it a small box
-            return cls.from_point(float(h["lat"]), float(h["lon"]), 5.0, label)
-        return cls.from_bbox(west, south, east, north, label)
+        """Geocode a place name (OpenStreetMap); uses the best match's bounding box."""
+        return geocode(query, limit=1, timeout=timeout)[0]
 
     # ------------------------------------------------------------------ properties
     @property
@@ -141,6 +131,52 @@ class AOI:
         a = self.area_km2()
         return f"{self.name}  [{self.wkt if len(self.wkt) < 70 else self.wkt[:67] + '...'}]" + \
             (f"  {a:,.0f} km²" if a else "")
+
+
+def _get(url: str, timeout: float):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept-Language": "en"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def _box_or_point(label, west, south, east, north, lat, lon) -> AOI:
+    if east - west < 1e-3 or north - south < 1e-3:          # a node (a summit, a village): a small circle
+        return AOI.from_point(lat, lon, 5.0, label)
+    return AOI.from_bbox(west, south, east, north, label)
+
+
+def geocode(query: str, limit: int = 5, timeout: float = 20) -> list[AOI]:
+    """Places matching `query`, best first: OpenStreetMap Nominatim, else Photon (also OSM data)."""
+    errors = []
+    try:
+        hits = _get(NOMINATIM + "?" + urllib.parse.urlencode({"q": query, "format": "jsonv2", "limit": limit}),
+                    timeout)
+        out = []
+        for h in hits:
+            south, north, west, east = map(float, h["boundingbox"])
+            parts = [x.strip() for x in h.get("display_name", query).split(",")]
+            label = ", ".join(dict.fromkeys([parts[0]] + parts[-1:]))       # "Toulouse, France"
+            out.append(_box_or_point(label, west, south, east, north, float(h["lat"]), float(h["lon"])))
+        if out:
+            return out
+    except (OSError, ValueError, KeyError) as e:
+        errors.append(f"Nominatim: {e}")
+    try:
+        feats = _get(PHOTON + "?" + urllib.parse.urlencode({"q": query, "limit": limit}), timeout).get("features", [])
+        out = []
+        for f in feats:
+            pr, (lon, lat) = f.get("properties", {}), f["geometry"]["coordinates"][:2]
+            label = ", ".join(x for x in dict.fromkeys([pr.get("name") or query, pr.get("country")]) if x)
+            if pr.get("extent"):
+                west, north, east, south = map(float, pr["extent"])
+                out.append(_box_or_point(label, west, south, east, north, lat, lon))
+            else:
+                out.append(AOI.from_point(lat, lon, 5.0, label))
+        if out:
+            return out
+    except (OSError, ValueError, KeyError) as e:
+        errors.append(f"Photon: {e}")
+    raise ValueError(f"place not found: {query!r}" + (f" ({'; '.join(errors)})" if errors else ""))
 
 
 def parse_aoi(text: str, geocode: bool = True) -> AOI:
