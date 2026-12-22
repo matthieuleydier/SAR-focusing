@@ -204,3 +204,8 @@ def test_read_manifest(tmp_path):
     assert m["footprint"][0] == (1.0, 43.1) and m["footprint"][0] == m["footprint"][-1]
     assert "ascending, relative 30" in describe(m)
     assert read_manifest(tmp_path) == {}
+
+
+def test_cli_accepts_values_starting_with_minus():
+    a = cli.build_parser().parse_args(["search", "-1.2,43,0.5,44", "--start", "-3y", "--end", "-1m"])
+    assert (a.where, a.start, a.end) == ("-1.2,43,0.5,44", "-3y", "-1m")
