@@ -25,15 +25,21 @@ log = logging.getLogger("sarfocus")
 
 
 def focus_wave(product, pols, manifest: dict, clock, swaths=None, bursts: int | None = 3,
-               range_window="hamming", azimuth_window="hamming", out_dir=None, fig: Path | None = None) -> dict:
-    """Focus `bursts` vignettes of each beam. Returns {"vv_wv1_000": SLC, ...}."""
+               range_window="hamming", azimuth_window="hamming", out_dir=None, fig: Path | None = None,
+               window=None) -> dict:
+    """Focus `bursts` vignettes of each beam, or those that see `window` (a geocode.RadarWindow).
+    Returns {"vv_wv1_000": SLC, ...}."""
+    from .geocode import acquisition_boxes, clip_to_product
     from .pipeline import focus_stripmap
     slcs: dict = {}
     first_figures = fig                                   # every step is plotted for one vignette
     for pol in pols:
         l0 = product.open(pol)
         every = l0.bursts()
-        chosen = select_bursts(every, swaths, bursts)
+        chosen = select_bursts(every, swaths, bursts if window is None else None)
+        if window is not None:
+            boxes = {(b.name, b.number): b for b in acquisition_boxes(l0)}
+            chosen = [b for b in chosen if (b.swath, b.number) in boxes and boxes[b.swath, b.number].overlap(window) > 0]
         if not chosen:
             raise ValueError(f"no complete vignette in {product.path.name}")
         clock(f"WV {pol.upper()}: {len(every)} vignettes in the file, focusing {len(chosen)}")
@@ -42,7 +48,8 @@ def focus_wave(product, pols, manifest: dict, clock, swaths=None, bursts: int | 
             slcs.update(focus_stripmap(
                 product, [pol], manifest, clock, packet_index=b.packets, out_dir=out_dir, fig=first_figures,
                 suffix=f"_{b.swath.lower()}_{b.number:03d}", range_window=range_window, azimuth_window=azimuth_window,
-                extra_meta={"swath": b.swath, "vignette": b.number}))
+                extra_meta={"swath": b.swath, "vignette": b.number},
+                window=window and clip_to_product(window, [boxes[b.swath, b.number]])))
             first_figures = None
         if fig:
             mine = {k: s for k, s in slcs.items() if s.meta["polarisation"] == pol}

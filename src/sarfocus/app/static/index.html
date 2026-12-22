@@ -69,6 +69,9 @@
   #place-hits button { text-align: left; } #place-hits:empty { display: none; }
   #bulk { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 8px 0 4px; }
   #bulk .grow { flex: 1; } th.cb, td.cb { width: 18px; padding-right: 0; }
+  #area-opts { margin-top: 8px; } #area-opts input[type=checkbox] { width: auto; }
+  #viewer iframe { width: 100%; height: 380px; border: 1px solid var(--line); border-radius: 4px; margin-top: 4px; }
+  #viewer:not(:empty) { margin-top: 10px; }
   #c-why { margin-top: 4px; } #c-why:empty, #c-msg:empty { display: none; }
   #c-msg { margin-top: 6px; padding: 6px 8px; border-radius: 5px; background: #fdecee; color: #b00020; }
 </style>
@@ -174,6 +177,13 @@
     </div>
     <div class="hint" id="c-why"></div>
     <div id="c-msg"></div>
+    <div id="area-opts">
+      <label><input id="only-aoi" type="checkbox" checked> <b>only my area</b>, at full resolution</label>
+      <div class="row" id="area-more">
+        <div><label>buffer around it (%)</label><input id="buffer" type="number" value="5" min="0" max="100" step="1"></div>
+        <div><label>terrain height (m)</label><input id="height" type="number" placeholder="automatic" title="the height moves the area in the radar image. Empty: downloaded for your area"></div>
+      </div>
+    </div>
     <div class="row" id="focus-opts">
       <div class="only-sm"><label>echoes</label><input id="count" type="number" value="8192" step="1024" min="1024"></div>
       <div class="only-bursts"><label id="bursts-label">bursts per sub-swath</label><input id="bursts" type="number" value="3" min="0" step="1" title="around the middle of the acquisition; 0 = all"></div>
@@ -187,6 +197,7 @@
       <div class="bar" id="job-bar"><div></div></div>
       <pre id="log"></pre>
     </div>
+    <div id="viewer"></div>
     <div id="gallery"></div>
   </div>
 </div>
@@ -424,25 +435,36 @@ function select(i) {
     : state.busy.focus ? 'A focusing is running: wait for it to finish.'
     : `Downloaded: ${p.safe || 'in data/'}`;
   $('c-focus').title = p.focusable ? (p.downloaded ? '' : 'download it first') : 'sarfocus focuses Level-0 (RAW) products only';
-  $('c-download').style.display = $('c-focus').style.display = $('focus-opts').style.display = '';
+  $('c-download').style.display = $('c-focus').style.display = $('focus-opts').style.display = $('area-opts').style.display = '';
   showOptions(p.mode);
-  $('job').style.display = 'none'; $('gallery').innerHTML = '';
+  $('job').style.display = 'none'; $('gallery').innerHTML = $('viewer').innerHTML = '';
   if (p.slcs.length) loadFigures(p.name);
 }
 
 // the options that make sense for this mode, and what the focusing will do
 function showOptions(mode) {
   const m = state.modes[mode], sm = mode === 'SM';
-  document.querySelectorAll('.only-sm').forEach(e => e.style.display = sm ? '' : 'none');
-  document.querySelectorAll('.only-bursts').forEach(e => e.style.display = sm ? 'none' : '');
+  const area = state.ring && $('only-aoi').checked;          // the area tells which echoes and bursts to read
+  $('only-aoi').disabled = !state.ring; $('area-more').style.display = area ? '' : 'none';
+  document.querySelectorAll('.only-sm').forEach(e => e.style.display = sm && !area ? '' : 'none');
+  document.querySelectorAll('.only-bursts').forEach(e => e.style.display = sm || area ? 'none' : '');
+  state.shownMode = mode;
   $('bursts-label').textContent = mode === 'WV' ? 'vignettes per beam' : 'bursts per sub-swath';
   $('swaths-label').textContent = mode === 'WV' ? 'beams' : 'sub-swaths';
   $('swaths').placeholder = m && !sm ? m.swaths.join(',').toLowerCase() : 'all';
   if (state.optionsMode !== mode) { $('swaths').value = ''; state.optionsMode = mode; }
-  $('focus-hint').textContent = m ? m.focusing + (sm ? '' : ' (0 = all of them, slower)') : '';
+  $('focus-hint').textContent = m ? m.focusing + (sm || area ? '' : ' (0 = all of them, slower)') : '';
 }
+$('only-aoi').onchange = () => state.shownMode && showOptions(state.shownMode);
 
 function showFigures(r) {
+  const v = r.viewers || [], label = (f) => f.split('/').pop().replace(/^slc_|\.html$/g, '').replace(/_/g, ' ').toUpperCase();
+  $('viewer').innerHTML = v.length ? '<b>Full resolution</b> <span class="hint">scroll to zoom, one pixel = one sample</span>' +
+    '<div class="chips">' + v.map((f, k) => `<button data-f="${f}" class="${k ? '' : 'on'}">${label(f)}</button>`).join('') +
+    `<a id="v-open" href="${v[0]}" target="_blank">open in a tab ↗</a></div><iframe src="${v[0]}" title="full resolution image"></iframe>` : '';
+  $('viewer').querySelectorAll('button').forEach(b => b.onclick = () => {
+    $('viewer').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+    $('viewer').querySelector('iframe').src = $('v-open').href = b.dataset.f; });
   $('gallery').innerHTML = r.figures.map(f => `<a href="${f}" target="_blank" title="${f.split('/').pop()}">` +
     `<img src="${f}" loading="lazy">${(r.captions || {})[f] || f.split('/').pop()}</a>`).join('');
 }
@@ -492,17 +514,19 @@ async function startDownload(indexes) {
 }
 
 async function startFocus(indexes) {
-  state.busy.focus = true; updateBulk(); $('c-focus').disabled = true; $('gallery').innerHTML = ''; $('c-msg').textContent = '';
+  state.busy.focus = true; updateBulk(); $('c-focus').disabled = true; $('gallery').innerHTML = $('viewer').innerHTML = ''; $('c-msg').textContent = '';
   try {
     const job = await api('/api/focus', { indexes, count: +$('count').value, pols: $('pols').value,
-      swaths: $('swaths').value, bursts: $('bursts').value, plots: $('plots').checked });
+      swaths: $('swaths').value, bursts: $('bursts').value, plots: $('plots').checked,
+      ...(state.ring && $('only-aoi').checked ? { ring: state.ring, name: state.aoiName, buffer: $('buffer').value,
+        height: $('height').value, radius_km: state.ring.length === 1 ? +$('radius').value : 0 } : {}) });
     follow(job, async (j) => {
       state.busy.focus = false;
       await refreshFlags();
       if (j.state === 'error') return cardError(j.message);
       if (j.state === 'done') {
         if (state.sel == null || indexes.includes(state.sel)) showFigures(j.result);
-        $('gallery').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        $($('viewer').innerHTML ? 'viewer' : 'gallery').scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
     });
   } catch (e) { state.busy.focus = false; updateBulk(); if (state.sel != null) select(state.sel); cardError(e.message); }
@@ -526,7 +550,8 @@ function updateBulk() {
 }
 function bulkCard(title) {
   document.querySelectorAll('#rows tr').forEach(r => r.classList.remove('sel'));
-  state.sel = null; $('card').style.display = ''; $('gallery').innerHTML = '';
+  state.sel = null; $('card').style.display = ''; $('gallery').innerHTML = $('viewer').innerHTML = '';
+  $('area-opts').style.display = '';
   $('c-name').textContent = title; $('c-info').textContent = ''; $('c-why').textContent = ''; $('c-msg').textContent = '';
   $('c-download').style.display = $('c-focus').style.display = 'none'; $('focus-opts').style.display = '';
   const modes = [...new Set(checkedList().map(i => state.products[i].mode))];
@@ -557,8 +582,8 @@ async function refreshFlags() {
     });
   } catch (e) { /* keep the page as it is */ }
   updateBulk();
-  if (state.sel != null) { const keep = $('job').style.display; const g = $('gallery').innerHTML;
-    select(state.sel); $('job').style.display = keep; if (g) $('gallery').innerHTML = g; }
+  if (state.sel != null) { const keep = $('job').style.display;
+    select(state.sel); $('job').style.display = keep; }
 }
 
 function refreshRow(i) {
@@ -611,7 +636,8 @@ $('demo').onclick = async () => {
   try {
     const job = await api('/api/demo', { mode: key });
     if (state.sel != null) document.querySelectorAll('#rows tr').forEach(r => r.classList.remove('sel'));
-    state.sel = null; $('card').style.display = ''; $('gallery').innerHTML = '';
+    state.sel = null; $('card').style.display = ''; $('gallery').innerHTML = $('viewer').innerHTML = '';
+    $('area-opts').style.display = 'none';
     $('c-name').textContent = `synthetic ${key} product`;
     $('c-info').textContent = 'Simulated echoes with the real timing of the mode, narrow sub-swaths, bright test points: see how each step works before downloading a real product.';
     $('c-download').style.display = $('c-focus').style.display = $('focus-opts').style.display = 'none';

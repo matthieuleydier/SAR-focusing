@@ -10,6 +10,7 @@ per step (the pedagogic part). With plots=False they only compute and save.
 from __future__ import annotations
 
 import logging
+import shutil
 import time
 from pathlib import Path
 
@@ -121,13 +122,20 @@ def product_mode(product: Level0Product) -> str:
 
 def focus_product(safe, pols=None, first: int | None = None, count: int = 8192,
                   range_window: str = "hamming", azimuth_window: str = "hamming",
-                  out_dir=None, plots: bool = True, swaths=None, bursts: int | None = 3) -> dict[str, SLC]:
+                  out_dir=None, plots: bool = True, swaths=None, bursts: int | None = 3,
+                  aoi=None, buffer: float = 0.05, terrain=None, fullres: bool = True) -> dict[str, SLC]:
     """Focus a Level-0 product of any mode; the mode is read in the packets.
 
         SM       one block of `count` echoes                 -> {"hh": SLC, ...}
         IW, EW   `bursts` bursts of each sub-swath in
                  `swaths` (default: all of them)             -> {"vv_iw1": SLC, "vv_iw2": SLC, ...}
         WV       `bursts` vignettes of each beam             -> {"vv_wv1_000": SLC, ...}
+
+    aoi (a catalog.aoi.AOI): focus this area only, plus `buffer` (0.05 = 5 % on each side); the
+    echoes, bursts and sub-swaths to read are found from the orbit, `first`, `count` and
+    `bursts` are not used. `terrain`: its heights, see catalog/terrain.py (default: 0 m).
+    fullres=True also writes every SLC as a picture with one pixel per sample, and a page to
+    zoom in it (out_dir/fullres/, see fullres.py).
 
     bursts=None (or 0): all of them. If out_dir is given: SLCs saved as out_dir/slc_<key>.npz
     and, with plots=True, one figure per step in out_dir/figures/ (focus_*.png).
@@ -150,6 +158,8 @@ def focus_product(safe, pols=None, first: int | None = None, count: int = 8192,
     mode = product_mode(product)
     clock(f"{product!r}, mode {mode} ({MODES[mode].name})")
     windows = dict(range_window=range_window, azimuth_window=azimuth_window)
+    if aoi is not None:
+        windows["window"] = locate_aoi(product.open(pols[0]), aoi, buffer, terrain, manifest, clock, fig)
     if mode in ("IW", "EW"):
         from .tops.process import focus_tops
         slcs = focus_tops(product, pols, manifest, clock, swaths, bursts, out_dir=out_dir, fig=fig, **windows)
@@ -158,16 +168,97 @@ def focus_product(safe, pols=None, first: int | None = None, count: int = 8192,
         slcs = focus_wave(product, pols, manifest, clock, swaths, bursts, out_dir=out_dir, fig=fig, **windows)
     else:
         slcs = focus_stripmap(product, pols, manifest, clock, first, count, out_dir=out_dir, fig=fig, **windows)
+    if fig and aoi is not None:
+        from .geocode_viz import plot_aoi_image
+        for key, s in slcs.items():
+            _save(plot_aoi_image(s), fig / f"focus_9_aoi_{key}.png", dpi=130)
+    if out_dir and fullres:
+        from .fullres import export_fullres
+        shutil.rmtree(out_dir / "fullres", ignore_errors=True)       # pictures of the previous run
+        for key, s in slcs.items():
+            page = export_fullres(s, out_dir / "fullres", f"slc_{key}")
+            clock(f"{key.upper()}: full resolution picture, {s.shape[1]} x {s.shape[0]} pixels: {page.with_suffix('.png')}, "
+                  f"to zoom in it: {page.name}")
     clock("done" + (f". Figures in {fig}" if fig else ""))
     return slcs
 
 
+def locate_aoi(l0, aoi, buffer, terrain, manifest, clock, fig=None):
+    """Step 0 when an area is given: SAR-code it, to know which part of the raw data to focus."""
+    from . import geocode, geocode_viz
+    from .stripmap import orbit
+    orb = orbit.Orbit.from_pvt(orbit.decode_pvt(l0.headers))
+    boxes = geocode.acquisition_boxes(l0)
+    off = geocode.check_with_manifest(orb, boxes, manifest.get("footprint"))
+    if off is not None:
+        clock(f"orbit check: the acquisition computed from the orbit is {off:.0f} km from the footprint of the manifest")
+        if off > 50:
+            log.warning("  that is a lot: the orbit or its dates may be read wrongly, and the area be misplaced")
+    wanted = geocode.aoi_window(aoi, orb, terrain, buffer)
+    w = geocode.clip_to_product(wanted, boxes)
+    clock(f"SAR-coding of {aoi.name}: azimuth time {w.t0 - boxes[0].t0:.2f} .. {w.t1 - boxes[0].t0:.2f} s, "
+          f"slant range {w.r0 / 1e3:.2f} .. {w.r1 / 1e3:.2f} km ({100 * buffer:g} % buffer included, "
+          f"mean height {w.height:.0f} m)")
+    if w.covered < 0.99:
+        log.warning(f"  only {100 * w.covered:.0f} % of this area is in the acquisition")
+    if fig:
+        _save(geocode_viz.plot_sar_coding(w, wanted, boxes, orb), fig / "focus_0_aoi.png")
+    return w
+
+
+MAX_BLOCK_BYTES = 1.5e9              # size of one matrix of echoes; the peak is about 3 times that
+
+
+def _aoi_blocks(l0, idx, w):
+    """Which echoes and range samples to read for a RadarWindow, in Stripmap.
+
+    An image line needs the echoes of its whole synthetic aperture, so we read a margin before
+    and after. A long area is cut into blocks to keep the memory low; the blocks give exactly
+    the lines a single one would give. Returns
+        columns   (two-way time of the first sample, number of samples) to read
+        trim      columns of the image to keep, among those read
+        blocks    list of (first echo, count, first line, last line + 1), the middle one first"""
+    from scipy.fft import next_fast_len
+    from .geocode import half_aperture_s
+    h = l0.headers
+    t, first = h["time_s"][idx], h["first_sample_time_s"][idx]
+    prf, fs = float(np.median(h["prf_hz"][idx])), float(np.median(h["fs_hz"][idx]))
+    dr = C_LIGHT / (2 * fs)
+    r_near, n_rep = C_LIGHT / 2 * first.min(), int(round(h["txpl_s"][idx[0]] * fs))
+    n_all = int((np.round((first - first.min()) * fs) + 2 * h["nq"][idx]).max()) - n_rep     # focusable columns
+
+    # ---- range: the area, + migration, and at least 1024 columns to estimate the Doppler centroid
+    c0, c1 = max(0, int(np.floor((w.r0 - r_near) / dr))), min(n_all, int(np.ceil((w.r1 - r_near) / dr)) + 1)
+    extra = max(48, (1024 - (c1 - c0)) // 2 + 1)
+    a, b = max(0, c0 - extra), min(n_all, c1 + extra)
+    columns = (float(first.min() + a / fs), b - a + n_rep)
+
+    # ---- azimuth: the area, + half an aperture and a possible squint of 300 Hz
+    first_line, last_line = int(np.searchsorted(t, w.t0)), int(np.searchsorted(t, w.t1, side="right"))
+    if last_line - first_line < 2 or c1 - c0 < 2:
+        raise ValueError(f"{w.name!r} is too small or at the very edge of this acquisition")
+    squint_s = 300 * C_LIGHT / FC * w.r1 / (2 * 7000.0**2)
+    m = int((half_aperture_s(w.r1) + squint_s) * prf) + 2
+    lines = int(np.clip(MAX_BLOCK_BYTES / 8 / columns[1] - 2 * m, 1024, max(1024, last_line - first_line)))
+    cuts = np.linspace(first_line, last_line, -(-(last_line - first_line) // lines) + 1).astype(int)
+    blocks = []
+    for u, v in zip(cuts[:-1], cuts[1:]):
+        lo, hi = max(0, u - m), min(idx.size, v + m)
+        hi = min(idx.size, lo + next_fast_len(hi - lo))                     # a length the FFT likes
+        blocks.append((int(lo), int(hi - lo), int(u), int(v)))
+    k = len(blocks) // 2
+    return columns, slice(c0 - a, c1 - a), [blocks[k], *blocks[:k], *blocks[k + 1:]]
+
+
 def focus_stripmap(product: Level0Product, pols, manifest: dict, clock, first=None, count: int = 8192,
                    range_window="hamming", azimuth_window="hamming", out_dir=None, fig=None,
-                   packet_index=None, suffix: str = "", extra_meta: dict | None = None) -> dict[str, SLC]:
+                   packet_index=None, suffix: str = "", extra_meta: dict | None = None,
+                   window=None) -> dict[str, SLC]:
     """The Range-Doppler Algorithm on one block of echoes: `count` echoes from `first`, or the
-    packets in `packet_index` (a Wave vignette). `suffix` is added to the names of the SLCs."""
+    packets in `packet_index` (a Wave vignette), or only what is needed for `window` (a
+    geocode.RadarWindow). `suffix` is added to the names of the SLCs."""
     from . import viz as base_viz
+    from .geocode import geolocation_grid
     from .params import RadarParams
     from .stripmap import doppler, orbit, rda
     from .stripmap import viz
@@ -178,17 +269,26 @@ def focus_stripmap(product: Level0Product, pols, manifest: dict, clock, first=No
     orb = orbit.Orbit.from_pvt(pvt)
     clock(f"orbit: {pvt['t'].size} PVT records, packet time - PVT time offset at start: "
           f"{l0.headers['time_s'][0] - pvt['t'][0]:.2f} s")
-    if packet_index is None:
-        first, count = _block(l0.echo_index().size, first, count)
+    n_echo = l0.echo_index().size if packet_index is None else len(packet_index)
+    offset = 0 if packet_index is None else int(np.searchsorted(l0.echo_index(), packet_index[0]))
+    if window is None:
+        first, count = (0, n_echo) if packet_index is not None else _block(n_echo, first, count)
+        columns, trim, blocks = None, slice(None), [(first, count, None, None)]
     else:
-        first, count = int(np.searchsorted(l0.echo_index(), packet_index[0])), len(packet_index)
+        idx = l0.echo_index() if packet_index is None else np.asarray(packet_index)
+        columns, trim, blocks = _aoi_blocks(l0, idx, window)
+        clock(f"for this area: {blocks[0][1]} echoes x {columns[1]} range samples to read"
+              + (f", in {len(blocks)} blocks" if len(blocks) > 1 else "") + " (synthetic aperture and pulse length included)")
 
-    slcs, ql_final = {}, {}
-    for k, pol in enumerate(pols):
-        if k > 0:
-            l0 = product.open(pol)
-        clock(f"{pol.upper()}: decoding echoes {first}..{first + count - 1}")
-        raw = l0.read_echoes(first=first, count=count, packet_index=packet_index)
+    figures, slcs, ql_final = fig, {}, {}
+    todo = [(k, pol, ib, block) for k, pol in enumerate(pols) for ib, block in enumerate(blocks)]
+    parts: dict[int, np.ndarray] = {}                    # first line -> focused lines
+    for k, pol, ib, (first, count, line_a, line_b) in todo:
+        l0 = product.open(pol)
+        fig = figures if ib == 0 else None               # the steps are plotted for one block
+        clock(f"{pol.upper()}: decoding echoes {offset + first}..{offset + first + count - 1}")
+        raw = l0.read_echoes(first=first, count=count, columns=columns,
+                             packet_index=None if packet_index is None else packet_index[first:first + count])
         h = raw.headers
         prf, fs = float(np.median(h["prf_hz"])), raw.params.fs
         ranges = raw.range_axis()
@@ -196,7 +296,7 @@ def focus_stripmap(product: Level0Product, pols, manifest: dict, clock, first=No
         lam = C_LIGHT / FC
         clock(f"{pol.upper()}: raw matrix {raw.data.shape}, {raw.data.nbytes / 1e9:.2f} GB")
 
-        if k == 0:
+        if k == 0 and ib == 0:
             # geometry at mid block, across the swath
             t_mid = float(h["time_s"][h["time_s"].size // 2])
             t_mid = orbit.usable_time(pvt, t_mid, log)
@@ -217,7 +317,7 @@ def focus_stripmap(product: Level0Product, pols, manifest: dict, clock, first=No
         if fig:
             ql["range_compressed"] = rda.quicklook(rc)
 
-        if k == 0:
+        if k == 0 and ib == 0:
             # ------------------------------------------------------- step 3: Doppler centroid
             cols, fdc_b = doppler.accc(rc, prf, n_blocks=32)
             fdc, keep = doppler.fit_doppler(cols, fdc_b, n_rg, degree=2)
@@ -231,7 +331,11 @@ def focus_stripmap(product: Level0Product, pols, manifest: dict, clock, first=No
                 _save(viz.plot_doppler(cols, fdc_b, keep, fdc, r_valid, prf, spectra), fig / "focus_3_doppler.png")
                 # the scatterer we will follow: the brightest one, away from the block edges
                 n_ap = rda.aperture_pulses(g, n_rg, v_ground=float(np.median(geo.v_ground)))
-                ti, tj = rda.brightest_point(rc, margin_rows=n_ap, margin_cols=128)
+                if window is None:
+                    ti, tj = rda.brightest_point(rc, margin_rows=n_ap, margin_cols=128)
+                else:                                    # inside the area
+                    ti, tj = rda.brightest_point(rc[line_a - first:line_b - first, trim])
+                    ti, tj = ti + line_a - first, int(np.clip(tj + trim.start, 96, n_rg - 96))
                 half_r, half_c = min(n_ap, count // 2 - 1), 96
                 rows = slice(max(0, ti - half_r), min(count, ti + half_r))
                 cs = slice(tj - half_c, tj + half_c)
@@ -266,6 +370,12 @@ def focus_stripmap(product: Level0Product, pols, manifest: dict, clock, first=No
         slc = rda.azimuth_compress(rdc, g, azimuth_window)
         del rdc
         valid = rda.valid_rows(g, count, n_rg)
+        if window is not None:
+            whole = valid                                # at the ends of the acquisition: only what is fully focused
+            valid = slice(max(line_a - first, whole.start) if line_a == min(b[2] for b in blocks) else line_a - first,
+                          min(line_b - first, whole.stop) if line_b == max(b[3] for b in blocks) else line_b - first)
+            if valid.stop - valid.start < 2:
+                raise ValueError(f"{window.name!r} is at the very edge of this acquisition: nothing can be fully focused")
         clock(f"{pol.upper()}: azimuth compressed; fully focused rows {valid.start}..{valid.stop}")
 
         if fig:
@@ -289,28 +399,42 @@ def focus_stripmap(product: Level0Product, pols, manifest: dict, clock, first=No
                 _save(viz.plot_pipeline_overview(ql, ext), fig / "focus_4_pipeline.png")
                 _save(viz.plot_target_journey(crops, rda.rcm_pixels(g, count, tj), crop_info),
                       fig / "focus_5_target_journey.png")
-                bi, bj = rda.brightest_point(slc[valid], 0, 64)
+                bi, bj = rda.brightest_point(slc[valid][:, trim], 0, 64 if window is None else 0)
+                bi, bj = bi + valid.start, bj + (trim.start or 0)
                 p_irf = RadarParams(fc=FC, bandwidth=float(np.median(h["bandwidth_hz"])), fs=fs, prf=prf,
                                     v_eff=float(np.median(geo.v_ground)), antenna_length=12.3)
                 _save(base_viz.plot_impulse_response(
-                    slc[valid][max(0, bi - 64):bi + 64, max(0, bj - 64):bj + 64], p_irf),
+                    slc[max(0, bi - 64):bi + 64, max(0, bj - 64):bj + 64], p_irf),
                     fig / "focus_6_impulse_response.png", dpi=120)
 
         # ------------------------------------------------------------ the SLC + its metadata
-        s = slc[valid].copy()
+        parts[first + valid.start] = slc[valid][:, trim].copy()
         del slc
+        if ib < len(blocks) - 1:
+            continue
+        line0 = min(parts)
+        s = np.concatenate([parts[i] for i in sorted(parts)]) if len(parts) > 1 else parts[line0]
+        parts = {}
+        t_echo = l0.headers["time_s"][l0.echo_index() if packet_index is None else packet_index]
+        t_rows = t_echo[line0:line0 + s.shape[0]] - t_echo[line0]
+        r_valid = r_valid[trim]
+        n_rg = r_valid.size
+        fig = figures
         v_ground = float(np.median(geo.v_ground))
         inc = np.interp(r_valid, geo.slant_range, geo.incidence_deg)
         meta = {
             "product": product.path.name, "mode": l0.mode, "polarisation": pol, "wavelength_m": lam, "prf_hz": prf, "fs_hz": fs,
-            "r_first_m": float(ranges[0]), "range_pixel_m": g.range_pixel, "azimuth_pixel_m": v_ground / prf,
+            "r_first_m": float(r_valid[0]), "range_pixel_m": g.range_pixel, "azimuth_pixel_m": v_ground / prf,
             "incidence_deg": [float(inc[0]), float(inc[-1])],
-            "first_echo": first + valid.start, "azimuth_time_s": float(h["time_s"][valid.start]),
+            "first_echo": offset + line0, "azimuth_time_s": float(t_echo[line0]),
             "doppler_centroid_hz": [float(np.min(g.fdc)), float(np.max(g.fdc))],
             "v_eff_m_s": [float(geo.v_eff.min()), float(geo.v_eff.max())],
             "range_window": range_window, "azimuth_window": azimuth_window, "looks": [1, 1],
             **manifest, **(extra_meta or {}),
         }
+        if window is not None:
+            meta["aoi"] = window.meta()
+        meta["geolocation_grid"] = geolocation_grid(orb, meta, s.shape, window.height if window else 0.0)
         slcs[pol + suffix] = SLC(s, meta)
         if out_dir:
             p = slcs[pol + suffix].save(Path(out_dir) / f"slc_{pol}{suffix}.npz")
@@ -325,13 +449,15 @@ def focus_stripmap(product: Level0Product, pols, manifest: dict, clock, first=No
             ql_final[pol] = rda.quicklook(s, max_rows=s.shape[0] // fa, max_cols=n_rg // fr)
             extent_km = [0, gr[-1] / 1e3, az_m / 1e3, 0]
             c0, c1 = s.shape[0] // 2, n_rg // 2
-            pc = s[c0 - 150:c0 + 150, c1 - 150:c1 + 150]
+            hw = min(150, c0, c1)
+            pc = s[c0 - hw:c0 + hw, c1 - hw:c1 + hw]
             _save(viz.plot_slc(ql_final[pol], extent_km, pc,
-                               [r_valid[c1 - 150] / 1e3, r_valid[c1 + 150] / 1e3, t_rows[valid.start + c0 + 150],
-                                t_rows[valid.start + c0 - 150]], f"{pol.upper()} SLC"),
+                               [r_valid[c1 - hw] / 1e3, r_valid[c1 + hw - 1] / 1e3, t_rows[c0 + hw - 1],
+                                t_rows[c0 - hw]], f"{pol.upper()} SLC"),
                   fig / f"focus_7_slc_{pol}.png")
         del s
 
+    fig = figures
     if fig and {"hh", "hv"} <= set(ql_final):
         _save(viz.plot_dual_pol(ql_final, extent_km), fig / "focus_8_dual_pol.png")
     elif fig and {"vv", "vh"} <= set(ql_final):
@@ -375,6 +501,7 @@ CAPTIONS = [
     ("l0_5", "Spectra: chirp in range, antenna in azimuth"),
     ("l0_6", "The transmitted chirp, rebuilt"),
     ("l0_7", "First range compression"),
+    ("focus_0_aoi", "Step 0: your area in radar coordinates (SAR-coding)"),
     ("focus_0", "Step 0: how the acquisition is organised"),
     ("focus_1", "Step 1: the orbit"),
     ("focus_2", "Step 1: geometry and velocities"),
@@ -390,6 +517,7 @@ CAPTIONS = [
     ("focus_7_stitching", "Step 8: from bursts to a continuous strip"),
     ("focus_8_merged", "Step 9: the sub-swaths side by side"),
     ("focus_8_dual", "Two polarisations, colour composite"),
+    ("focus_9_aoi", "Your area in the focused image, and a zoom at full resolution"),
     ("focus_9_dual", "Two polarisations, colour composite"),
     ("focus_9_vignettes", "The vignettes and their swell spectrum"),
     ("slc_", "Quick look of the SLC: amplitude and phase"),
