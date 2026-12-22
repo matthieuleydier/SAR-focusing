@@ -94,3 +94,27 @@ def test_focus_job(server, tmp_path):
     figs = j["result"]["figures"]
     assert figs and figs[0].startswith("/files/")
     assert call(base + figs[0])[0] == 200                        # the quick look is served
+
+
+def test_modes_and_demo(server, monkeypatch):
+    import time
+    base, app = server
+    modes = json.loads(call(base + "/api/modes")[1])["modes"]
+    assert [m["key"] for m in modes] == ["SM", "IW", "EW", "WV"] and modes[1]["swaths"] == ["IW1", "IW2", "IW3"]
+    assert call(base + "/api/demo", {"mode": "xx"})[0] == 400
+
+    # the job itself is tested in test_modes.py: here, only what the page receives
+    def fake_demo(ws, mode):
+        out = ws.output_dir(f"S1X_DEMO_{mode}_RAW.SAFE")
+        (out / "figures" / "focus_4_unfolding.png").write_bytes(b"png")
+        return out
+    monkeypatch.setattr("sarfocus.pipeline.run_demo", fake_demo)
+    job = json.loads(call(base + "/api/demo", {"mode": "iw"})[1])
+    for _ in range(50):
+        j = json.loads(call(base + f"/api/jobs/{job['id']}")[1])
+        if j["state"] != "running":
+            break
+        time.sleep(0.1)
+    assert j["state"] == "done", j["log"]
+    (fig,) = j["result"]["figures"]
+    assert "unfolding the Doppler" in j["result"]["captions"][fig] and call(base + fig)[1] == b"png"

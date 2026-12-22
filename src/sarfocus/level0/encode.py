@@ -20,6 +20,8 @@ _RECON = reconstruction_table()
 
 
 class _Bits:
+    """Bit-by-bit writer: slow but easy to read (used for the uncompressed format in the tests)."""
+
     def __init__(self):
         self.chunks = []
         self.n = 0
@@ -38,6 +40,29 @@ class _Bits:
     def tobytes(self) -> bytes:
         s = "".join(self.chunks)
         return int(s, 2).to_bytes(len(s) // 8, "big") if s else b""
+
+
+def _code_tables():
+    """Huffman codes as numbers, with the sign bit in front: VALUE[brc, sign, mcode] on LENGTH bits."""
+    value, length = np.zeros((5, 2, 16), np.uint32), np.zeros((5, 16), np.int64)
+    for brc, codes in HUFFMAN_CODES.items():
+        for m, code in enumerate(codes):
+            length[brc, m] = 1 + len(code)
+            value[brc, 0, m] = int("0" + code, 2)
+            value[brc, 1, m] = int("1" + code, 2)
+    return value, length
+
+
+_VALUE, _LENGTH = _code_tables()
+
+
+def _pack(values: np.ndarray, lengths: np.ndarray) -> bytes:
+    """Write each value on its own number of bits, one after another, padded to 16-bit words."""
+    pos = np.cumsum(lengths) - lengths                  # where each code starts
+    total = int(lengths.sum())
+    k = np.arange(total) - np.repeat(pos, lengths)      # bit number inside its code
+    bits = (np.repeat(values, lengths) >> (np.repeat(lengths, lengths) - 1 - k).astype(np.uint32)) & 1
+    return np.packbits(np.concatenate([bits.astype(np.uint8), np.zeros(-total % 16, np.uint8)])).tobytes()
 
 
 def choose_thidx(sigma: float, brc: int) -> int:
@@ -69,30 +94,28 @@ def encode_fdbaq(samples: np.ndarray, brc=None):
     brc = np.full(nb, 4) if brc is None else np.broadcast_to(np.asarray(brc), (nb,))
     thidx = np.zeros(nb, int)
     q = [np.zeros(nq) for _ in range(4)]
-    codes = [[None] * nb for _ in range(4)]
+    codes = [[None] * nb for _ in range(4)]             # per channel and block: (values, lengths)
     for b in range(nb):
         sl = slice(b * FDBAQ_BLOCK, min((b + 1) * FDBAQ_BLOCK, nq))
         sigma = np.std(np.concatenate([c[sl] for c in chans]))
         thidx[b] = choose_thidx(sigma, int(brc[b]))
         for ch in range(4):
             s, m, q[ch][sl] = quantise(chans[ch][sl], int(brc[b]), thidx[b])
-            codes[ch][b] = (s, m)
-    bits = _Bits()
+            codes[ch][b] = (_VALUE[brc[b], s, m], _LENGTH[brc[b], m])
+    out = b""
     for ch in range(4):
+        values, lengths = [], []
         for b in range(nb):
-            if ch == 0:
-                bits.put(int(brc[b]), 3)
-            if ch == 2:
-                bits.put(int(thidx[b]), 8)
-            table = HUFFMAN_CODES[int(brc[b])]
-            for s, m in zip(*codes[ch][b]):
-                bits.put(int(s), 1)
-                bits.put_code(table[m])
-        bits.align16()
+            if ch in (0, 2):                            # BRC before the IE codes, THIDX before the QE codes
+                values.append([brc[b] if ch == 0 else thidx[b]])
+                lengths.append([3 if ch == 0 else 8])
+            values.append(codes[ch][b][0])
+            lengths.append(codes[ch][b][1])
+        out += _pack(np.concatenate(values).astype(np.uint32), np.concatenate(lengths).astype(np.int64))
     recon = np.empty(2 * nq, complex)
     recon[0::2] = q[0] + 1j * q[2]
     recon[1::2] = q[1] + 1j * q[3]
-    return bits.tobytes(), nq, recon, brc, thidx
+    return out, nq, recon, brc, thidx
 
 
 def _signed15(value: float) -> int:
@@ -102,7 +125,7 @@ def _signed15(value: float) -> int:
 
 def build_packet(user_data: bytes, nq: int, *, count=0, time_s=0.0, pri_s=1 / 1700, swst_s=100e-6,
                  txpl_s=40e-6, txprr_hz_per_s=1.0e12, rgdec=0, rank=9, signal_type=0, ecc=1,
-                 baq_mode=12, polarisation=1, swl_s=None) -> bytes:
+                 baq_mode=12, polarisation=1, swl_s=None, swath=1) -> bytes:
     """Wrap user data in a primary + secondary header (same layout as packets.py reads)."""
     txprr = _signed15(txprr_hz_per_s * 2**21 / F_REF**2)
     txpsf_hz = -txprr_hz_per_s * txpl_s / 2              # chirp centred on 0 Hz
@@ -123,7 +146,7 @@ def build_packet(user_data: bytes, nq: int, *, count=0, time_s=0.0, pri_s=1 / 17
         u(txprr, 2), u(txpsf, 2), u(round(txpl_s * F_REF), 3), u(rank & 0x1F, 1),
         u(round(pri_s * F_REF), 3), u(round(swst_s * F_REF), 3), u(round(swl_s * F_REF), 3),
         u((polarisation & 7) << 20, 3),                                      # SAS SSB
-        u((signal_type & 0xF) << 12 | 1, 3),                                 # SES SSB, swath 1
+        u((signal_type & 0xF) << 12 | (swath & 0xFF), 3),                    # SES SSB: signal type, swath
         u(nq, 2), u(0, 1),                                                   # sample count
     ])
     assert len(sec) == 62

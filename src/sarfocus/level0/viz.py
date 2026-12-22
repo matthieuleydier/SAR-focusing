@@ -157,6 +157,39 @@ def plot_header_timeline(h: dict):
     return fig
 
 
+def plot_bursts(l0):
+    """IW, EW, WV: the radar jumps from beam to beam. What changes with each jump."""
+    bursts = l0.bursts()
+    h = l0.headers
+    names = sorted({b.swath for b in bursts})
+    colors = {n: plt.cm.viridis(0.12 + 0.7 * i / max(1, len(names) - 1)) for i, n in enumerate(names)}
+    t0 = bursts[0].t_start
+    mid = len(bursts) // 2
+    zoom = bursts[max(0, mid - len(names)): mid + len(names) + 1]
+    fig, ax = plt.subplots(2, 2, figsize=(14, 7.5), constrained_layout=True)
+    ax = ax.ravel()
+    for b in bursts:
+        ax[0].barh(names.index(b.swath), b.t_stop - b.t_start, left=b.t_start - t0, height=0.6, color=colors[b.swath])
+    ax[0].set(yticks=range(len(names)), yticklabels=names, xlabel="time [s]",
+              title=f"{len(bursts)} bursts in the file: a burst = consecutive echoes of the same beam")
+    for b in zoom:
+        i = b.packets[::max(1, b.n_echoes // 200)]
+        t = h["time_s"][i] - t0
+        ax[1].plot(t, h["prf_hz"][i], ".", ms=3, color=colors[b.swath])
+        ax[2].plot(t, h["near_range_m"][i] / 1e3, ".", ms=3, color=colors[b.swath])
+        ax[3].plot(t, h["n_samples"][i], ".", ms=3, color=colors[b.swath])
+    ax[1].set(title="PRF [Hz] (zoom on a few bursts)", xlabel="time [s]")
+    ax[2].set(title="Near range [km]: each beam looks further", xlabel="time [s]")
+    ax[3].set(title="Samples per echo", xlabel="time [s]")
+    for n in names:
+        ax[1].plot([], [], "o", color=colors[n], label=n)
+    ax[1].legend(fontsize=8)
+    for a in ax:
+        a.grid(alpha=0.3)
+    fig.suptitle(f"Mode {l0.mode}: one antenna, {len(names)} beams, one after the other")
+    return fig
+
+
 # --------------------------------------------------------------------------
 # 3. FDBAQ maps: the compression already "sees" the scene
 # --------------------------------------------------------------------------

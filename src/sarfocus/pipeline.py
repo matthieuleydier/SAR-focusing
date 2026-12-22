@@ -20,8 +20,11 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
 from .level0 import Level0File, Level0Product, RawEchoes, range_compress_with_replica, replica_chirp  # noqa: E402
+from .level0.bursts import select_bursts  # noqa: E402
 from .level0.constants import C_LIGHT, FC  # noqa: E402
+from .level0 import packets  # noqa: E402
 from .level0.manifest import read_manifest  # noqa: E402
+from .modes import MODES, mode_of  # noqa: E402
 from .slc import SLC  # noqa: E402
 
 log = logging.getLogger("sarfocus")
@@ -49,8 +52,10 @@ def _block(n_echo: int, first: int | None, count: int) -> tuple[int, int]:
 
 # ============================================================================ step 0: decode
 def decode_product(source, pol: str | None = None, first: int | None = None, count: int = 4096,
-                   fig_dir=None, out_dir=None, plots: bool = True) -> RawEchoes:
+                   fig_dir=None, out_dir=None, plots: bool = True, swath: str | None = None) -> RawEchoes:
     """Decode `count` echoes of one polarisation (a .SAFE folder or a single .dat file).
+    In IW, EW and WV the echoes of the different beams have different lengths: we decode one
+    whole burst, from the middle of the acquisition (of `swath`, e.g. "IW2", if given).
     Figures l0_1..l0_7 go to fig_dir, the echoes to out_dir/raw_<pol>_<first>_<count>.npz."""
     from .level0 import viz as l0viz
 
@@ -69,11 +74,23 @@ def decode_product(source, pol: str | None = None, first: int | None = None, cou
         fig_dir.mkdir(parents=True, exist_ok=True)
         _save(l0viz.plot_header_timeline(l0.headers), fig_dir / "l0_1_headers.png")
 
-    first, count = _block(l0.echo_index().size, first, count)
+    index = None
+    if l0.mode == "SM":
+        first, count = _block(l0.echo_index().size, first, count)
+    else:
+        found = select_bursts(l0.bursts(), [swath] if swath else None, 1)
+        if not found:
+            raise ValueError(f"no complete burst in {source.name}")
+        index = found[0].packets
+        first, count = int(np.searchsorted(l0.echo_index(), index[0])), index.size
+        tag = f"{tag}_{found[0].swath.lower()}"
+        clock(f"mode {l0.mode}: {len(l0.bursts())} bursts, decoding {found[0]}")
+        if plots and fig_dir:
+            _save(l0viz.plot_bursts(l0), fig_dir / "l0_0_bursts.png")
     if plots and fig_dir:
         _save(l0viz.plot_packet_anatomy(l0, int(l0.echo_index()[first + count // 2])), fig_dir / "l0_2_packet.png")
 
-    raw = l0.read_echoes(first=first, count=count)
+    raw = l0.read_echoes(first=first, count=count, packet_index=index)
     clock(f"decoded echoes {first}..{first + count - 1} -> matrix {raw.data.shape}, "
           f"{raw.decode_errors} packets with a length mismatch")
     log.info(raw.params.summary())
@@ -96,19 +113,26 @@ def decode_product(source, pol: str | None = None, first: int | None = None, cou
 
 
 # ============================================================================ steps 1-6: focus
+def product_mode(product: Level0Product) -> str:
+    """SM, IW, EW or WV, read in the first packets (no need to scan the whole file)."""
+    buf = packets.open_dat(next(iter(product.files.values())))
+    return mode_of(packets.parse_headers(buf, packets.packet_offsets(buf, max_packets=64)))
+
+
 def focus_product(safe, pols=None, first: int | None = None, count: int = 8192,
                   range_window: str = "hamming", azimuth_window: str = "hamming",
-                  out_dir=None, plots: bool = True) -> dict[str, SLC]:
-    """Range-Doppler focusing of a Stripmap Level-0 product, block of `count` echoes.
+                  out_dir=None, plots: bool = True, swaths=None, bursts: int | None = 3) -> dict[str, SLC]:
+    """Focus a Level-0 product of any mode; the mode is read in the packets.
 
-    Returns {pol: SLC}. If out_dir is given: SLCs saved as out_dir/slc_<pol>.npz and,
-    with plots=True, figures focus_1..focus_8 in out_dir/figures/.
-    Memory: about two complex matrices of count x range samples x 8 bytes at once."""
-    from . import viz as base_viz
-    from .params import RadarParams
-    from .stripmap import doppler, orbit, rda
-    from .stripmap import viz
+        SM       one block of `count` echoes                 -> {"hh": SLC, ...}
+        IW, EW   `bursts` bursts of each sub-swath in
+                 `swaths` (default: all of them)             -> {"vv_iw1": SLC, "vv_iw2": SLC, ...}
+        WV       `bursts` vignettes of each beam             -> {"vv_wv1_000": SLC, ...}
 
+    bursts=None (or 0): all of them. If out_dir is given: SLCs saved as out_dir/slc_<key>.npz
+    and, with plots=True, one figure per step in out_dir/figures/ (focus_*.png).
+    Memory: about two complex matrices of echoes x range samples x 8 bytes at once (SM), much
+    less for the other modes, processed burst by burst."""
     clock = _Clock()
     safe = Path(safe)
     product = Level0Product(safe)
@@ -121,7 +145,32 @@ def focus_product(safe, pols=None, first: int | None = None, count: int = 8192,
     fig = out_dir / "figures" if (out_dir and plots) else None
     if fig:
         fig.mkdir(parents=True, exist_ok=True)
-    clock(repr(product))
+        for old in fig.glob("focus_*.png"):          # figures of a previous run with other options
+            old.unlink()
+    mode = product_mode(product)
+    clock(f"{product!r}, mode {mode} ({MODES[mode].name})")
+    windows = dict(range_window=range_window, azimuth_window=azimuth_window)
+    if mode in ("IW", "EW"):
+        from .tops.process import focus_tops
+        slcs = focus_tops(product, pols, manifest, clock, swaths, bursts, out_dir=out_dir, fig=fig, **windows)
+    elif mode == "WV":
+        from .wave import focus_wave
+        slcs = focus_wave(product, pols, manifest, clock, swaths, bursts, out_dir=out_dir, fig=fig, **windows)
+    else:
+        slcs = focus_stripmap(product, pols, manifest, clock, first, count, out_dir=out_dir, fig=fig, **windows)
+    clock("done" + (f". Figures in {fig}" if fig else ""))
+    return slcs
+
+
+def focus_stripmap(product: Level0Product, pols, manifest: dict, clock, first=None, count: int = 8192,
+                   range_window="hamming", azimuth_window="hamming", out_dir=None, fig=None,
+                   packet_index=None, suffix: str = "", extra_meta: dict | None = None) -> dict[str, SLC]:
+    """The Range-Doppler Algorithm on one block of echoes: `count` echoes from `first`, or the
+    packets in `packet_index` (a Wave vignette). `suffix` is added to the names of the SLCs."""
+    from . import viz as base_viz
+    from .params import RadarParams
+    from .stripmap import doppler, orbit, rda
+    from .stripmap import viz
 
     # ---------------------------------------------------------------- step 1: orbit
     l0 = product.open(pols[0])
@@ -129,14 +178,17 @@ def focus_product(safe, pols=None, first: int | None = None, count: int = 8192,
     orb = orbit.Orbit.from_pvt(pvt)
     clock(f"orbit: {pvt['t'].size} PVT records, packet time - PVT time offset at start: "
           f"{l0.headers['time_s'][0] - pvt['t'][0]:.2f} s")
-    first, count = _block(l0.echo_index().size, first, count)
+    if packet_index is None:
+        first, count = _block(l0.echo_index().size, first, count)
+    else:
+        first, count = int(np.searchsorted(l0.echo_index(), packet_index[0])), len(packet_index)
 
     slcs, ql_final = {}, {}
     for k, pol in enumerate(pols):
         if k > 0:
             l0 = product.open(pol)
         clock(f"{pol.upper()}: decoding echoes {first}..{first + count - 1}")
-        raw = l0.read_echoes(first=first, count=count)
+        raw = l0.read_echoes(first=first, count=count, packet_index=packet_index)
         h = raw.headers
         prf, fs = float(np.median(h["prf_hz"])), raw.params.fs
         ranges = raw.range_axis()
@@ -147,10 +199,7 @@ def focus_product(safe, pols=None, first: int | None = None, count: int = 8192,
         if k == 0:
             # geometry at mid block, across the swath
             t_mid = float(h["time_s"][h["time_s"].size // 2])
-            if not pvt["t"][0] - 5 <= t_mid <= pvt["t"][-1] + 5:
-                log.warning(f"  echo time {t_mid:.1f} s is outside the PVT times {pvt['t'][0]:.1f}.."
-                            f"{pvt['t'][-1]:.1f} s: using the middle of the orbit records instead")
-                t_mid = float(np.mean(pvt["t"]))
+            t_mid = orbit.usable_time(pvt, t_mid, log)
             geo = orbit.effective_velocity(orb, t_mid, np.linspace(ranges[0], ranges[-1], 15))
             if fig:
                 _save(viz.plot_orbit(orb, pvt, h["time_s"], geo), fig / "focus_1_orbit.png")
@@ -253,18 +302,18 @@ def focus_product(safe, pols=None, first: int | None = None, count: int = 8192,
         v_ground = float(np.median(geo.v_ground))
         inc = np.interp(r_valid, geo.slant_range, geo.incidence_deg)
         meta = {
-            "product": safe.name, "polarisation": pol, "wavelength_m": lam, "prf_hz": prf, "fs_hz": fs,
+            "product": product.path.name, "mode": l0.mode, "polarisation": pol, "wavelength_m": lam, "prf_hz": prf, "fs_hz": fs,
             "r_first_m": float(ranges[0]), "range_pixel_m": g.range_pixel, "azimuth_pixel_m": v_ground / prf,
             "incidence_deg": [float(inc[0]), float(inc[-1])],
             "first_echo": first + valid.start, "azimuth_time_s": float(h["time_s"][valid.start]),
             "doppler_centroid_hz": [float(np.min(g.fdc)), float(np.max(g.fdc))],
             "v_eff_m_s": [float(geo.v_eff.min()), float(geo.v_eff.max())],
             "range_window": range_window, "azimuth_window": azimuth_window, "looks": [1, 1],
-            **{k_: v for k_, v in manifest.items()},
+            **manifest, **(extra_meta or {}),
         }
-        slcs[pol] = SLC(s, meta)
+        slcs[pol + suffix] = SLC(s, meta)
         if out_dir:
-            p = slcs[pol].save(out_dir / f"slc_{pol}.npz")
+            p = slcs[pol + suffix].save(Path(out_dir) / f"slc_{pol}{suffix}.npz")
             clock(f"{pol.upper()}: SLC {s.shape} saved to {p}")
 
         if fig:
@@ -288,8 +337,67 @@ def focus_product(safe, pols=None, first: int | None = None, count: int = 8192,
     elif fig and {"vv", "vh"} <= set(ql_final):
         _save(viz.plot_dual_pol({"hh": ql_final["vv"], "hv": ql_final["vh"]}, extent_km),
               fig / "focus_8_dual_pol.png")
-    clock("done" + (f". Figures in {fig}" if fig else ""))
     return slcs
+
+
+def run_demo(ws, mode: str = "sm", size: int = 4096, clutter: int = 400, bursts: int = 2, plots: bool = True) -> Path:
+    """Write a synthetic product of the given mode in ws.data (once), decode it, focus it.
+    Returns the output folder."""
+    from .demo import write_demo_product
+    from .stripmap.simulate import write_fake_product
+    mode = mode.upper()
+    if mode not in MODES:
+        raise ValueError(f"unknown mode {mode}: {', '.join(MODES)}")
+    safe = ws.data / ("S1X_DEMO_RAW.SAFE" if mode == "SM" else f"S1X_DEMO_{mode}_RAW.SAFE")
+    if not (safe / "complete").exists() and not (mode == "SM" and any(safe.glob("*.dat"))):
+        log.info(f"writing a synthetic {MODES[mode].name} product (about a minute, only the first time)...")
+        if mode == "SM":
+            write_fake_product(safe, n_az=size, n_rg=max(3 * size // 4, 2048), n_clutter=clutter)
+        else:
+            write_demo_product(safe, mode, bursts=bursts)
+        (safe / "complete").touch()                  # not there if the writing was interrupted
+    out = ws.output_dir(safe)
+    decode_product(safe, count=size, fig_dir=out / "figures", plots=plots)
+    slcs = focus_product(safe, count=size, out_dir=out, plots=plots, bursts=bursts)
+    if plots:
+        key = next(iter(slcs))
+        plot_slc_file(slcs[key], out / "figures" / f"slc_{key}_quicklook.png")
+    return out
+
+
+# What each figure shows, for the gallery of the app: (start of the file name, caption)
+CAPTIONS = [
+    ("l0_0", "The beams take turns: bursts found in the packet headers"),
+    ("l0_1", "Every packet header against time"),
+    ("l0_2", "One packet opened up"),
+    ("l0_3", "On-board compression: it already sees the scene"),
+    ("l0_4", "Raw echoes: unfocused"),
+    ("l0_5", "Spectra: chirp in range, antenna in azimuth"),
+    ("l0_6", "The transmitted chirp, rebuilt"),
+    ("l0_7", "First range compression"),
+    ("focus_0", "Step 0: how the acquisition is organised"),
+    ("focus_1", "Step 1: the orbit"),
+    ("focus_2", "Step 1: geometry and velocities"),
+    ("focus_3_doppler", "Step 3: Doppler centroid, where the beam points"),
+    ("focus_3_steering", "Step 3: the beam rotates, its Doppler sweeps several PRFs"),
+    ("focus_4_pipeline", "All the steps at a glance"),
+    ("focus_4_unfolding", "Steps 4 and 7: unfolding the Doppler, then the time"),
+    ("focus_5_target", "One bright point through every step"),
+    ("focus_5_burst", "One burst through every step"),
+    ("focus_6_impulse", "How sharp is a point?"),
+    ("focus_6_target", "One bright point: migration, focus, sharpness"),
+    ("focus_7_slc", "The focused image, amplitude and phase"),
+    ("focus_7_stitching", "Step 8: from bursts to a continuous strip"),
+    ("focus_8_merged", "Step 9: the sub-swaths side by side"),
+    ("focus_8_dual", "Two polarisations, colour composite"),
+    ("focus_9_dual", "Two polarisations, colour composite"),
+    ("focus_9_vignettes", "The vignettes and their swell spectrum"),
+    ("slc_", "Quick look of the SLC: amplitude and phase"),
+]
+
+
+def caption(filename: str) -> str:
+    return next((c for start, c in CAPTIONS if filename.startswith(start)), filename)
 
 
 def plot_slc_file(slc: SLC, path, looks=None):

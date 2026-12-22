@@ -20,7 +20,9 @@ intermediate result and has a plot, so you can *see* what each step does.
 | 4 | Azimuth compression | Matched filter on the Doppler phase history, then inverse FFT | `sarfocus/azimuth_compression.py` | ✅ |
 | 5 | SLC products | Amplitude (dB), phase | `sarfocus/slc.py` | ✅ |
 | — | Visualisation | Chirp, every pipeline step (amp + phase), impulse response vs. theory | `sarfocus/viz.py` | ✅ |
-| 1–5 on real data | Stripmap focusing | Orbit → effective velocity, Doppler centroid, squinted RDA on the real echoes, HH/HV SLCs | `sarfocus/stripmap/` | ✅ (see below) |
+| 1–5 on real data | Stripmap focusing | Orbit → effective velocity, Doppler centroid, squinted RDA on the real echoes, HH/HV SLCs | `sarfocus/stripmap/` | ✅ ([below](#focusing-the-real-product-range-doppler-algorithm)) |
+| 1–9 | IW and EW focusing (TOPS) | The beam rotates: unfold the Doppler, focus each burst, stitch bursts and sub-swaths | `sarfocus/tops/` | ✅ ([below](#the-other-modes-iw-ew-and-wv)), simulated data only so far |
+| 1–6 | WV focusing | Each vignette is a small Stripmap image, plus its swell spectrum | `sarfocus/wave.py` | ✅ simulated data only so far |
 
 Next steps: Doppler ambiguity estimation, secondary range compression, processing the
 whole acquisition block by block, radiometric calibration, geocoding.
@@ -34,6 +36,7 @@ Everything goes through one command, `sarfocus` (installed by `uv sync`, see bel
 ```bash
 uv sync --extra fast                          # once: environment + numba (decoder ~100x faster)
 uv run sarfocus demo                          # whole chain on a synthetic product, no download
+uv run sarfocus demo --mode iw                # same for another mode: sm, iw, ew or wv
 
 # 1. WHERE and WHEN: what did Sentinel-1 acquire over my area?
 uv run sarfocus search "Toulouse" --start 2025-01-01 --end 2025-06-30 --open
@@ -42,8 +45,8 @@ uv run sarfocus download 3
 # 3. look, decode, focus
 uv run sarfocus info                          # acquisition time, orbit, footprint, echoes
 uv run sarfocus decode                        # step 0 with its 7 figures
-uv run sarfocus focus --pols hh,hv            # steps 1-6 with their 8 figures -> SLCs
-uv run sarfocus show outputs/<product>/slc_hh.npz
+uv run sarfocus focus --pols hh,hv            # focus it, whatever its mode, one figure per step -> SLCs
+uv run sarfocus show outputs/<product>/slc_hh.npz   # IW / EW / WV: one file per beam, slc_vv_iw1.npz...
 ```
 
 `uv run sarfocus <command> --help` lists every option. Add `--no-plots` to `decode` /
@@ -61,11 +64,14 @@ A page with three columns: the controls, the map, the results.
    *Click a point* (with a radius in km).
 2. **When**: two dates, or a quick window (last month, 6 months, 1 year, 3 years, all).
 3. **What**: mode (Stripmap by default), level, pass, relative orbit, satellite, minimum share of the area covered.
+   A card shows how the chosen mode scans the ground (animated) and how it is focused, and
+   **Try it on a synthetic product** runs the whole chain in that mode without any download.
 4. **Search**: the footprints appear on the map, a timeline (one row per relative orbit, dot size =
    share of your area covered) and a table. Click a row, a dot or a footprint to select it.
 5. **Download** (asks for your CDSE login once if it is not in the environment / `~/.netrc`;
    kept in memory only), then **Focus**: progress bar, the step-by-step log, and every figure of
-   the focusing in a gallery.
+   the focusing in a gallery, with a caption. The options follow the mode: number of echoes in
+   Stripmap, sub-swaths and bursts in IW / EW, vignettes in WV.
 
 The page talks to a small server on your own computer only (127.0.0.1); it uses the same
 functions as the commands below, and the same `data/` and `outputs/` folders, so you can mix both.
@@ -89,7 +95,7 @@ The last search is restored when you reopen the page.
 | Option | Default | |
 |--------|---------|---|
 | `--start`, `--end` | `-1y`, `today` | `YYYY-MM-DD` (end included), or relative: `-30d`, `-6m`, `-2y` (`--start -3y` works as is) |
-| `--mode` | `sm` | `sm` Stripmap (what sarfocus focuses), `iw`, `ew`, `wv`, `any` |
+| `--mode` | `sm` | `sm` Stripmap, `iw`, `ew`, `wv`, `any`: sarfocus focuses the Level-0 of all of them |
 | `--level` | `raw` | `raw` (Level-0), `slc`, `grd`, `ocn`, `any` |
 | `--orbit` | | `asc` or `desc` |
 | `--relorbit` | | relative orbit: the same viewing geometry comes back every 12 days per satellite, which is what interferometry needs |
@@ -109,7 +115,7 @@ saves it in `data/search.json` (`sarfocus list` shows it again), and draws:
 
 **Stripmap is rare.** Sentinel-1 acquires IW over almost all land; Stripmap only over some
 islands, emergency areas and a few special targets. If a search finds nothing, widen it
-(`--start -3y`, a bigger area) or look with `--mode iw` to see what exists there.
+(`--start -3y`, a bigger area) or use `--mode iw`: there is an image every few days almost everywhere.
 
 ### Downloading: `sarfocus download N [N ...]`
 
@@ -132,7 +138,8 @@ is 1-2 GB zipped. (`scripts/fetch_s1_sm_l0.sh` still works, but `sarfocus` does 
 data/                       downloaded products (*.SAFE) and search.json
 outputs/search/             maps and timeline of the last search
 outputs/<product>/figures/  one PNG per step of decode / focus (the pedagogic part)
-outputs/<product>/slc_<pol>.npz   focused SLC + its metadata
+outputs/<product>/slc_<pol>.npz   focused SLC + its metadata (Stripmap)
+outputs/<product>/slc_<pol>_<beam>.npz   the same in IW / EW (iw1, iw2...) and WV, one per sub-swath or vignette
 ```
 
 Run `sarfocus` from the repository folder, or point it elsewhere with `--workspace DIR`
@@ -283,6 +290,69 @@ compression, one Vr per range for the whole block, no antenna pattern or radiome
 In the `--demo` scene the clutter is sparse, so the -60 dB range sidelobes of the bright points show up as
 faint horizontal lines; on a real, dense scene they are hidden.
 
+## The other modes: IW, EW and WV
+
+`sarfocus focus` reads the mode in the packet headers and picks the algorithm:
+
+| Mode | Swath | What the antenna does | Focusing |
+|------|-------|-----------------------|----------|
+| SM, Stripmap | 80 km | one fixed beam, always on | the Range-Doppler Algorithm above |
+| IW, Interferometric Wide | 250 km | jumps between 3 sub-swaths, and rotates backward to forward during each ~1 s burst (**TOPS**) | TOPS, burst by burst, then stitching |
+| EW, Extra Wide | 400 km | the same with 5 sub-swaths, faster rotation | same code as IW |
+| WV, Wave | 20 x 20 km | a small fixed-beam image every 100 km, near then far range | Stripmap on each vignette |
+
+```bash
+uv run sarfocus demo --mode iw                          # synthetic product, also ew and wv
+uv run sarfocus search "Toulouse" --mode iw             # real products
+uv run sarfocus focus --swaths iw1,iw2 --bursts 2       # which sub-swaths, how many bursts of each (0 = all)
+uv run python examples/04_tops_explained.py             # why TOPS needs its own algorithm, on 17 points
+uv run python examples/05_focus_all_modes.py            # the four modes one after the other
+```
+
+**Why IW and EW need their own algorithm.** The rotation of the beam sweeps the Doppler over 3 to 4
+times the PRF, so the spectrum is folded several times. And a ~0.8 s burst shows ~3 s of ground,
+so the image is folded too. With the Stripmap algorithm only the middle of the burst comes out right:
+
+![One burst focused as Stripmap, then as TOPS](docs/img/04_tops_why.png)
+
+The code is in `src/sarfocus/tops/`:
+
+| Step | What happens | Module |
+|------|--------------|--------|
+| 0 | Find the bursts of each beam in the packet headers | `level0/bursts.py` |
+| 1-2 | Orbit, velocities, range compression: as in Stripmap | `stripmap/` |
+| 3 | How fast does the beam turn? Known rate of the mode, checked against the Doppler measured in the data | `steering.py` |
+| 4 | Unfold the Doppler: remove the sweep (deramp), zero-pad the spectrum, put the sweep back (reramp) | `focus.py` |
+| 5-6 | RCMC and matched filter: as in Stripmap, over a much wider Doppler band | `focus.py` |
+| 7 | Unfold the time: a chirp transform instead of the inverse FFT. Its output lines fall on one common grid | `focus.py` |
+| 8 | Stitch the bursts, cut in the middle of their overlap (no interpolation needed) | `process.py` |
+| 9 | Show the sub-swaths side by side on the ground | `viz.py` |
+
+![Unfolding the Doppler, then the time](docs/img/05_tops_unfolding.png)
+
+| Figure | What you see |
+|--------|--------------|
+| `focus_0_scan.png` | Which beam is on at which time, the Doppler sweep, the ground covered by each burst |
+| `focus_1`, `focus_2` | Orbit, geometry (as in Stripmap) |
+| `focus_3_steering.png` | The Doppler measured in the data, folded in the PRF, then unfolded, against the expected rotation |
+| `focus_4_unfolding.png` | Steps 4 and 7 (above) |
+| `focus_5_burst_pipeline.png` | One burst through every step |
+| `focus_6_target.png` | One bright point: migration, focus, sharpness |
+| `focus_7_stitching_<pol>.png` | From bursts to a continuous strip |
+| `focus_8_merged_<pol>.png` | The sub-swaths side by side |
+| `focus_0_leapfrog.png`, `focus_9_vignettes_<pol>.png` (WV) | The two alternating beams; every vignette with its swell spectrum (wavelength and direction of the waves) |
+
+What to know:
+
+- **Not run on a real IW, EW or WV product yet.** Tests and demos use simulated echoes with the
+  timing of the real modes. The rotation rates of IW1, IW2 and EW1 come from ESA annotations; the others are
+  marked `approx` in `modes.py`, and step 3 corrects a wrong rate when the data clearly says so
+  (it prints the difference).
+- Each sub-swath has its own SLC file, as in ESA products; the merged view is only a figure.
+- By default 3 bursts per sub-swath are focused (~60 km along track); a full-size IW burst takes about 20 s on 4 cores.
+- Simplified: same points as in Stripmap. The missing secondary range compression costs up to ~0.8 rad at the
+  band edges at the ends of an IW burst, and without the antenna pattern the bursts keep a slight brightness variation.
+
 ## Layout
 
 ```
@@ -291,8 +361,12 @@ src/sarfocus/
     app/             `sarfocus app`: local web page (map, dates, results, download, focus)
     catalog/         where + when: AOI parsing, Copernicus search and download, maps / timeline
     level0/          step 0: Level-0 packets -> raw echoes (+ manifest.safe: time, orbit, footprint)
+    modes.py         the four acquisition modes: beams, timing, rotation, one-line explanations
     stripmap/        steps 1-6 on real data: orbit, Doppler, squinted Range-Doppler Algorithm, plots
-    pipeline.py      the chain as two functions: decode_product, focus_product
+    tops/            IW and EW: rotating beam, bursts, stitching, plots
+    wave.py          WV: vignettes and swell spectrum
+    demo.py          synthetic products of every mode
+    pipeline.py      the chain as two functions: decode_product, focus_product (any mode)
     slc.py           the SLC object (data + metadata): amplitude, phase, multilook, crop, save/load
     features/        next: interferograms, coherence, segmentation (built on SLC objects)
     workspace.py     data/ and outputs/ folders

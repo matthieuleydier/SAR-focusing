@@ -14,7 +14,9 @@ Long jobs (download, focus) run in a background thread; the page polls their pro
     POST /api/search            {ring, start, end, mode, level, orbit, relorbit, platform, pol, min_coverage}
     POST /api/login             {user, password, totp}: a CDSE token, kept in memory only
     POST /api/download          {index}            -> {job}
-    POST /api/focus             {index | product, pols, count, plots} -> {job}
+    POST /api/focus             {index | product, pols, count, swaths, bursts, plots} -> {job}
+    POST /api/demo              {mode}             -> {job}: synthetic product, no download
+    GET  /api/modes             what SM, IW, EW, WV are, for the explanations in the page
     GET  /api/jobs/<id>         {state, progress, message, log, result}
     GET  /files/<path>          files under outputs/ (figures)
 """
@@ -35,6 +37,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from ..catalog import AOI, cdse, load_results, parse_aoi, save_results
+from ..modes import MODES, describe_modes
 from ..workspace import Workspace
 
 log = logging.getLogger("sarfocus")
@@ -99,7 +102,7 @@ class App:
             safe = p.name.removesuffix(".SAFE") + ".SAFE"
             d = p.to_dict()
             d.update(index=i, date=f"{p.start_dt:%Y-%m-%d %H:%M}", platform=p.platform, beam=p.beam,
-                     product_type=p.product_type, polarisation=p.polarisation, focusable=p.focusable,
+                     mode=p.mode, product_type=p.product_type, polarisation=p.polarisation, focusable=p.focusable,
                      downloaded=safe in have, slcs=self.slcs_of(safe))
             rows.append(d)
         return rows
@@ -217,25 +220,52 @@ class App:
 
     def api_focus(self, b):
         from ..pipeline import focus_product, plot_slc_file
-        from ..slc import SLC
         if b.get("product"):
             safe = self.ws.find_product(b["product"])
         else:
             safe = self.ws.find_product(str(int(b["index"])))
-        pols = [s for s in (b.get("pols") or "").replace(" ", "").split(",") if s] or None
-        count = int(b.get("count") or 8192)
-        plots = bool(b.get("plots", True))
+        def names(key):
+            return [s for s in (b.get(key) or "").replace(" ", "").split(",") if s] or None
+        options = dict(pols=names("pols"), swaths=names("swaths"), count=int(b.get("count") or 8192),
+                       bursts=int(b["bursts"]) if b.get("bursts") not in (None, "") else 3,
+                       plots=bool(b.get("plots", True)))
         out = self.ws.output_dir(safe)
 
         def run(job):
-            slcs = focus_product(safe, pols=pols, count=count, out_dir=out, plots=plots)
+            slcs = focus_product(safe, out_dir=out, **options)
             figs = out / "figures"
-            for pol in slcs:
-                plot_slc_file(SLC.load(out / f"slc_{pol}.npz"), figs / f"slc_{pol}_quicklook.png")
-            return {"product": safe.name, "figures": self.figures(safe.name),
-                    "slcs": [str(out / f"slc_{p}.npz") for p in slcs]}
+            for old in figs.glob("slc_*_quicklook.png"):
+                old.unlink()
+            for key in list(slcs)[:6]:                      # a few quick looks are enough
+                plot_slc_file(slcs[key], figs / f"slc_{key}_quicklook.png")
+            return self.focus_result(safe.name)
 
         return self.start_job("focus", safe.name, run).to_dict()
+
+    def focus_result(self, safe_name):
+        figures = self.figures(safe_name)
+        return {"product": safe_name, "figures": figures, "captions": self.captions(figures),
+                "slcs": self.slcs_of(safe_name)}
+
+    def api_demo(self, b):
+        from ..pipeline import run_demo
+        mode = str(b.get("mode") or "sm").upper()
+        if mode not in MODES:
+            raise ValueError(f"unknown mode {mode}")
+
+        def run(job):
+            return self.focus_result(run_demo(self.ws, mode).name)
+
+        # same kind as a real focusing: one at a time, both use all the processor cores
+        return self.start_job("focus", f"{mode} demo", run).to_dict()
+
+    def api_modes(self, _q):
+        return {"modes": describe_modes()}
+
+    @staticmethod
+    def captions(figures):
+        from ..pipeline import caption
+        return {f: caption(f.rsplit("/", 1)[1]) for f in figures}
 
     def figures(self, safe_name):
         d = self.ws.outputs / safe_name.removesuffix(".SAFE") / "figures"
@@ -243,7 +273,8 @@ class App:
             if d.exists() else []
 
     def api_figures(self, q):
-        return {"figures": self.figures(q["product"])}
+        figures = self.figures(q["product"])
+        return {"figures": figures, "captions": self.captions(figures)}
 
     def api_job(self, job_id):
         job = self.jobs.get(job_id)
@@ -255,9 +286,11 @@ class App:
 # ============================================================================ HTTP
 def make_handler(app: App, port: int):
     allowed_origins = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
-    get_routes = {"/api/state": app.api_state, "/api/geocode": app.api_geocode, "/api/figures": app.api_figures}
+    get_routes = {"/api/state": app.api_state, "/api/geocode": app.api_geocode, "/api/figures": app.api_figures,
+                  "/api/modes": app.api_modes}
     post_routes = {"/api/search": app.api_search, "/api/login": app.api_login,
-                   "/api/download": app.api_download, "/api/focus": app.api_focus}
+                   "/api/download": app.api_download, "/api/focus": app.api_focus,
+                   "/api/demo": app.api_demo}
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "sarfocus"

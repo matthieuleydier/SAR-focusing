@@ -13,6 +13,7 @@ Modules, in reading order:
     packets.py    find the packets, parse their headers into numpy arrays
     fdbaq.py      decode the compressed samples (numba optional: `uv sync --extra fast`)
     reader.py     .SAFE -> aligned raw echo matrix + RadarParams + replica chirp
+    bursts.py     IW / EW / WV: cut the acquisition into bursts
     viz.py        plots of every one of these steps
     encode.py     the reverse (FDBAQ encoder), to test and to understand
 
