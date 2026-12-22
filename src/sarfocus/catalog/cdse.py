@@ -113,8 +113,8 @@ class Product:
 
     @property
     def focusable(self) -> bool:
-        """What sarfocus can focus today: Stripmap Level-0."""
-        return self.mode == "SM" and self.product_type == "RAW"
+        """What sarfocus can focus: Level-0 products, in every mode."""
+        return self.mode in ("SM", "IW", "EW", "WV") and self.product_type == "RAW"
 
     def line(self, index: int | None = None) -> str:
         d = {"ASCENDING": "asc", "DESCENDING": "desc"}.get(self.orbit_direction or "", "?")

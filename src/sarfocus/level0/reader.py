@@ -21,8 +21,10 @@ from pathlib import Path
 
 import numpy as np
 
+from ..modes import mode_of
 from ..params import RadarParams
 from . import fdbaq, packets
+from .bursts import find_bursts
 from .constants import C_LIGHT, FC
 
 
@@ -53,10 +55,24 @@ class Level0File:
     def echo_index(self) -> np.ndarray:
         return np.flatnonzero(packets.is_echo(self.headers))
 
-    def read_echoes(self, first: int = 0, count: int | None = None, align: bool = True) -> "RawEchoes":
-        """Decode `count` imaging echoes starting at echo number `first`."""
-        idx = self.echo_index()
-        idx = idx[first: None if count is None else first + count]
+    @property
+    def mode(self) -> str:
+        """Acquisition mode written in the headers: SM, IW, EW or WV."""
+        return mode_of(self.headers)
+
+    def bursts(self) -> list:
+        """The bursts (IW, EW) or vignettes (WV) of the file, see bursts.py."""
+        return find_bursts(self.headers)
+
+    def read_echoes(self, first: int = 0, count: int | None = None, align: bool = True,
+                    packet_index=None) -> "RawEchoes":
+        """Decode `count` imaging echoes starting at echo number `first`, or exactly the
+        packets in `packet_index` (e.g. one burst, see bursts.py)."""
+        if packet_index is not None:
+            idx = np.asarray(packet_index)
+        else:
+            idx = self.echo_index()
+            idx = idx[first: None if count is None else first + count]
         if idx.size == 0:
             raise ValueError("no echo packets in this range")
         h = packets.select(self.headers, idx)
@@ -159,6 +175,7 @@ class Level0Product:
     def __init__(self, safe_dir):
         self.path = Path(safe_dir)
         self.files = {}
+        self._opened: dict[str, Level0File] = {}
         for f in sorted(self.path.glob("*.dat")):
             parts = f.stem.split("-")
             if f.stem.endswith(("-annot", "-index")) or len(parts) < 5:
@@ -172,8 +189,11 @@ class Level0Product:
         return list(self.files)
 
     def open(self, pol: str | None = None) -> Level0File:
+        """The file of one polarisation, headers parsed (kept, so the second call is free)."""
         pol = (pol or self.polarisations[0]).lower()
-        return Level0File(self.files[pol])
+        if pol not in self._opened:
+            self._opened[pol] = Level0File(self.files[pol])
+        return self._opened[pol]
 
     def __repr__(self):
         return f"Level0Product({self.path.name}, pols={self.polarisations})"

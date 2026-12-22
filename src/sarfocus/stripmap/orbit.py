@@ -108,6 +108,16 @@ def ecef_to_geodetic(p: np.ndarray):
     return np.degrees(lat), np.degrees(lon), h
 
 
+def usable_time(pvt: dict, t: float, log=None) -> float:
+    """t if the orbit records cover it, else the middle of the records (with a warning)."""
+    if pvt["t"][0] - 5 <= t <= pvt["t"][-1] + 5:
+        return t
+    if log:
+        log.warning(f"  echo time {t:.1f} s is outside the PVT times {pvt['t'][0]:.1f}.."
+                    f"{pvt['t'][-1]:.1f} s: using the middle of the orbit records instead")
+    return float(np.mean(pvt["t"]))
+
+
 # ----------------------------------------------------------------------------- geometry
 def locate_target(ps, vs, slant_range, right_looking=True, height=0.0, iters=30):
     """Ground point P at distance `slant_range` from the satellite (ps, vs),

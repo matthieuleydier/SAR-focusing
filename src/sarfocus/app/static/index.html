@@ -48,7 +48,7 @@
   .bar.indet > div { width: 30% !important; animation: slide 1.2s infinite linear; }
   @keyframes slide { from { margin-left: -30%; } to { margin-left: 100%; } }
   pre#log { background: #1e1e1e; color: #ddd; font-size: 11px; padding: 8px; border-radius: 5px; max-height: 190px;
-            overflow: auto; white-space: pre-wrap; margin: 6px 0 0; }
+            overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0 0; }
   #gallery { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
   #gallery a { display: block; background: #fff; border: 1px solid var(--line); border-radius: 4px; padding: 3px;
                font-size: 10px; color: var(--muted); text-decoration: none; }
@@ -56,6 +56,12 @@
   .legend { display: flex; gap: 12px; font-size: 11px; color: var(--muted); margin: 4px 0; }
   .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 3px; vertical-align: -1px; }
   dialog { border: 1px solid #999; border-radius: 8px; width: 330px; }
+  #modecard { margin-top: 10px; padding: 8px; background: #fff; border: 1px solid var(--line); border-radius: 6px; font-size: 12px; }
+  #modesvg { width: 100%; display: block; background: #f1f4f8; border-radius: 4px; margin-bottom: 6px; }
+  #modesvg .b { animation: show var(--cycle) infinite; opacity: .25; }
+  @keyframes show { 0% { opacity: .15; } 2% { opacity: 1; } 60% { opacity: .75; } 100% { opacity: .15; } }
+  @media (prefers-reduced-motion: reduce) { #modesvg .b { animation: none; opacity: .75; } }
+  #demo { width: 100%; margin-top: 6px; }
   .leaflet-container.drawing { cursor: crosshair; }
 </style>
 </head>
@@ -95,8 +101,8 @@
   <div class="row">
     <div><label>mode</label>
       <select id="mode">
-        <option value="sm" selected>Stripmap (focusable)</option><option value="iw">IW</option>
-        <option value="ew">EW</option><option value="wv">WV</option><option value="any">any</option>
+        <option value="sm" selected>SM · Stripmap</option><option value="iw">IW · Interferometric Wide</option>
+        <option value="ew">EW · Extra Wide</option><option value="wv">WV · Wave</option><option value="any">any</option>
       </select></div>
     <div><label>level</label>
       <select id="level">
@@ -114,7 +120,14 @@
       <select id="platform"><option value="">all</option><option>S1A</option><option>S1B</option><option>S1C</option><option>S1D</option></select></div>
     <div><label>min. area covered (%)</label><input id="mincov" type="number" min="0" max="100" value="0"></div>
   </div>
-  <div class="hint">Stripmap is only acquired over a few areas. If nothing comes back, widen the window or try IW to see what exists there.</div>
+  <div id="modecard">
+    <svg id="modesvg" viewBox="0 0 290 150" role="img" aria-label="how this mode covers the ground"></svg>
+    <b id="m-name"></b> <span class="hint" id="m-nums"></span>
+    <div id="m-summary"></div>
+    <div class="hint" id="m-focusing"></div>
+    <button id="demo" title="simulate a small product of this mode, decode it and focus it: no download, about a minute or two">▶ Try it on a synthetic product</button>
+  </div>
+  <div class="hint">Level-0 of every mode can be focused. IW covers almost all land; Stripmap only a few areas; EW the polar seas; WV the open ocean.</div>
   <button id="search" class="primary">Search</button>
   <div id="status"></div>
 </div>
@@ -145,10 +158,13 @@
       <button id="c-focus">▶ Focus</button>
     </div>
     <div class="row" id="focus-opts">
-      <div><label>echoes</label><input id="count" type="number" value="8192" step="1024" min="1024"></div>
+      <div class="only-sm"><label>echoes</label><input id="count" type="number" value="8192" step="1024" min="1024"></div>
+      <div class="only-bursts"><label id="bursts-label">bursts per sub-swath</label><input id="bursts" type="number" value="3" min="0" step="1" title="around the middle of the acquisition; 0 = all"></div>
+      <div class="only-bursts"><label id="swaths-label">sub-swaths</label><input id="swaths" type="text" placeholder="all"></div>
       <div><label>polarisations</label><input id="pols" type="text" placeholder="all"></div>
       <div style="flex:0"><label>figures</label><input id="plots" type="checkbox" checked></div>
     </div>
+    <div class="hint" id="focus-hint"></div>
     <div id="job" style="display:none">
       <div class="hint" id="job-msg"></div>
       <div class="bar" id="job-bar"><div></div></div>
@@ -175,7 +191,7 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const ASC = '#2a6fdb', DESC = '#e8743b', AOI_C = '#c0392b';
-const state = { ring: null, aoiName: null, products: [], layers: [], sel: null, credentials: false, drawMode: null };
+const state = { ring: null, aoiName: null, products: [], layers: [], sel: null, credentials: false, drawMode: null, modes: {} };
 
 // ------------------------------------------------------------------ API
 async function api(path, body) {
@@ -278,7 +294,7 @@ $('search').onclick = async () => {
     if (r.aoi && r.aoi.type === 'Polygon' && state.ring.length === 1) setAOI(state.ring, r.aoi_name, false);
     showResults(r.products);
     status(r.products.length ? `${r.products.length} acquisitions found.` :
-      'Nothing found. Widen the dates or the area, or try mode IW.', r.products.length ? 'ok' : 'err');
+      'Nothing found. Widen the dates or the area, or try IW: it covers almost all land.', r.products.length ? 'ok' : 'err');
   } catch (e) { status(e.message, 'err'); }
   $('search').disabled = false;
 };
@@ -350,16 +366,31 @@ function select(i) {
     `${(p.size_mb / 1e3).toFixed(1)} GB zipped` + (p.online ? '' : ' · <b>offline archive</b>');
   $('c-download').disabled = p.downloaded; $('c-download').textContent = p.downloaded ? '✓ Downloaded' : '↓ Download';
   $('c-focus').disabled = !(p.downloaded && p.focusable);
-  $('c-focus').title = p.focusable ? (p.downloaded ? '' : 'download it first') : 'sarfocus focuses Stripmap Level-0 only';
+  $('c-focus').title = p.focusable ? (p.downloaded ? '' : 'download it first') : 'sarfocus focuses Level-0 (RAW) products only';
+  $('c-download').style.display = $('c-focus').style.display = $('focus-opts').style.display = '';
+  showOptions(p.mode);
   $('job').style.display = 'none'; $('gallery').innerHTML = '';
   if (p.slcs.length) loadFigures(p.name);
 }
 
-async function loadFigures(name) {
-  const r = await api('/api/figures?product=' + encodeURIComponent(name));
-  $('gallery').innerHTML = r.figures.map(f => `<a href="${f}" target="_blank"><img src="${f}" loading="lazy">` +
-    `${f.split('/').pop()}</a>`).join('');
+// the options that make sense for this mode, and what the focusing will do
+function showOptions(mode) {
+  const m = state.modes[mode], sm = mode === 'SM';
+  document.querySelectorAll('.only-sm').forEach(e => e.style.display = sm ? '' : 'none');
+  document.querySelectorAll('.only-bursts').forEach(e => e.style.display = sm ? 'none' : '');
+  $('bursts-label').textContent = mode === 'WV' ? 'vignettes per beam' : 'bursts per sub-swath';
+  $('swaths-label').textContent = mode === 'WV' ? 'beams' : 'sub-swaths';
+  $('swaths').placeholder = m && !sm ? m.swaths.join(',').toLowerCase() : 'all';
+  if (state.optionsMode !== mode) { $('swaths').value = ''; state.optionsMode = mode; }
+  $('focus-hint').textContent = m ? m.focusing + (sm ? '' : ' (0 = all of them, slower)') : '';
 }
+
+function showFigures(r) {
+  $('gallery').innerHTML = r.figures.map(f => `<a href="${f}" target="_blank" title="${f.split('/').pop()}">` +
+    `<img src="${f}" loading="lazy">${(r.captions || {})[f] || f.split('/').pop()}</a>`).join('');
+}
+
+async function loadFigures(name) { showFigures(await api('/api/figures?product=' + encodeURIComponent(name))); }
 
 async function ensureLogin() {
   const st = await api('/api/state'); if (st.credentials) return true;
@@ -406,13 +437,13 @@ $('c-download').onclick = async () => {
 $('c-focus').onclick = async () => {
   const i = state.sel; $('c-focus').disabled = true; $('gallery').innerHTML = '';
   try {
-    const job = await api('/api/focus', { index: i, count: +$('count').value, pols: $('pols').value, plots: $('plots').checked });
+    const job = await api('/api/focus', { index: i, count: +$('count').value, pols: $('pols').value,
+      swaths: $('swaths').value, bursts: $('bursts').value, plots: $('plots').checked });
     follow(job, (j) => {
       $('c-focus').disabled = false;
       if (j.state === 'done') {
         state.products[i].slcs = j.result.slcs; refreshRow(i);
-        $('gallery').innerHTML = j.result.figures.map(f => `<a href="${f}" target="_blank"><img src="${f}">` +
-          `${f.split('/').pop()}</a>`).join('');
+        if (state.sel === i) showFigures(j.result);
         $('gallery').scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
     });
@@ -424,9 +455,66 @@ function refreshRow(i) {
   if (td) td.innerHTML = p.slcs.length ? '<span class="tag ok">focused</span>' : (p.downloaded ? '<span class="tag dl">here</span>' : '');
 }
 
+// ------------------------------------------------------------------ the modes: explanation, drawing, demo
+// Seen from above: the satellite flies downwards on the left, range goes to the right.
+// Each rectangle is one burst (or vignette), lit up in the order of the acquisition.
+function drawMode(key) {
+  const svg = $('modesvg'), m = state.modes[key]; svg.innerHTML = ''; if (!m) return;
+  const ns = 'http://www.w3.org/2000/svg';
+  const el = (tag, attrs, text) => { const e = document.createElementNS(ns, tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]); if (text) e.textContent = text; svg.appendChild(e); return e; };
+  el('line', { x1: 16, x2: 16, y1: 8, y2: 138, stroke: '#888', 'stroke-dasharray': '3 3' });
+  el('path', { d: 'M12 134 L20 134 L16 142 Z', fill: '#888' });
+  el('text', { x: 24, y: 143, 'font-size': 9, fill: '#666' }, 'flight direction');
+  const boxes = [];                                        // [x, y, w, h, name], in acquisition order
+  const x0 = 46, km = 0.55, n = m.swaths.length;           // 0.55 px per km across
+  if (key === 'SM') for (let i = 0; i < 12; i++) boxes.push([x0 + 60, 6 + i * 10.5, m.swath_km * km, 10.8, i ? '' : 'SM']);
+  else if (key === 'WV') for (let i = 0; i < 4; i++) boxes.push([x0 + (i % 2 ? 130 : 50), 10 + i * 31, 20, 20, m.swaths[i % 2]]);
+  else for (let c = 0; c < 3; c++) for (let k = 0; k < n; k++) {
+    const w = m.swath_km * km / n; boxes.push([x0 + k * w, 5 + c * 36 + k * 22 / n, w + 1.5, 38, c ? '' : m.swaths[k]]); }
+  const cycle = boxes.length * (key === 'SM' ? 0.25 : 0.45) + 1.5;
+  svg.style.setProperty('--cycle', cycle + 's');
+  const shades = ['#2a6fdb', '#3d8bbd', '#4fa79f', '#7fb069', '#e8743b'];
+  boxes.forEach(([x, y, w, h, name], i) => {
+    const k = key === 'SM' ? 0 : i % n, col = key === 'WV' ? [shades[0], shades[4]][k] : shades[k];
+    const r = el('rect', { x, y, width: w, height: h, fill: col, stroke: key === 'SM' ? 'none' : '#fff', class: 'b' });
+    r.style.animationDelay = i * (key === 'SM' ? 0.25 : 0.45) + 's';
+    if (name && key === 'WV') el('text', { x: x + w + 4, y: y + 14, 'font-size': 10, fill: col, 'font-weight': 600 }, name);
+    else if (name && key !== 'SM') el('text', { x: x + w / 2, y: y + 13, 'text-anchor': 'middle', 'font-size': 10, fill: '#fff', 'font-weight': 600 }, name);
+  });
+  $('m-name').textContent = m.name;
+  $('m-nums').textContent = key === 'WV' ? `20 x 20 km every 100 km · ~${m.azimuth_res_m} m in azimuth`
+                                         : `${m.swath_km} km wide · ~${m.azimuth_res_m} m in azimuth`;
+  $('m-summary').textContent = m.summary; $('m-focusing').textContent = 'Focusing: ' + m.focusing;
+}
+
+function showMode() {
+  const key = $('mode').value.toUpperCase();
+  $('modecard').style.display = state.modes[key] ? '' : 'none';
+  drawMode(key);
+}
+$('mode').onchange = showMode;
+
+$('demo').onclick = async () => {
+  const key = $('mode').value.toUpperCase(); $('demo').disabled = true;
+  try {
+    const job = await api('/api/demo', { mode: key });
+    if (state.sel != null) document.querySelectorAll('#rows tr').forEach(r => r.classList.remove('sel'));
+    state.sel = null; $('card').style.display = ''; $('gallery').innerHTML = '';
+    $('c-name').textContent = `synthetic ${key} product`;
+    $('c-info').textContent = 'Simulated echoes with the real timing of the mode, narrow sub-swaths, bright test points: see how each step works before downloading a real product.';
+    $('c-download').style.display = $('c-focus').style.display = $('focus-opts').style.display = 'none';
+    $('focus-hint').textContent = state.modes[key].focusing;
+    $('card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    follow(job, (j) => { $('demo').disabled = false; if (j.state === 'done' && state.sel == null) showFigures(j.result); });
+  } catch (e) { $('demo').disabled = false; status(e.message, 'err'); }
+};
+
 // ------------------------------------------------------------------ start: restore the last search
 (async () => {
   try {
+    for (const m of (await api('/api/modes')).modes) state.modes[m.key] = m;
+    showMode();
     const st = await api('/api/state'); state.credentials = st.credentials;
     const ls = st.last_search;
     if (ls && ls.aoi) {
@@ -436,7 +524,7 @@ function refreshRow(i) {
       for (const [k, id] of [['start', 'start'], ['end', 'end'], ['mode', 'mode'], ['level', 'level'], ['orbit', 'orbit'],
                              ['relorbit', 'relorbit'], ['platform', 'platform']])
         if (q[k] && /^\d{4}-\d\d-\d\d$|^[a-zA-Z0-9]+$/.test(q[k])) $(id).value = q[k];
-      showResults(ls.products);
+      showMode(); showResults(ls.products);
       status(`last search restored: ${ls.products.length} acquisitions.`, 'ok');
     }
   } catch (e) { status(e.message, 'err'); }

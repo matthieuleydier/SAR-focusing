@@ -6,9 +6,10 @@
     sarfocus download 3                                               # product #3 of that list
     sarfocus info                                                     # what is in data/
     sarfocus decode                                                   # step 0, with plots
-    sarfocus focus --pols hh --count 8192                             # steps 1-6 -> SLC, with plots
+    sarfocus focus --pols hh --count 8192                             # Stripmap: steps 1-6 -> SLC, with plots
+    sarfocus focus --swaths iw1,iw2 --bursts 2                        # IW / EW / WV: which beams, how many bursts
     sarfocus show outputs/<product>/slc_hh.npz                        # amplitude + phase quick look
-    sarfocus demo                                                     # everything on a synthetic product
+    sarfocus demo --mode iw                                           # everything on a synthetic product
 
 `sarfocus <command> --help` explains every option.
 """
@@ -44,7 +45,7 @@ def cmd_search(a, ws: Workspace):
     _show_results(products, aoi, ws, plots=not a.no_plots, open_map=a.open)
     if not products and a.mode == "sm":
         log.info("Stripmap is acquired over few areas (islands, emergencies, polar regions...). "
-                 "Try a longer window (--start -3y), a bigger area, or --mode iw to see what exists there.")
+                 "Try a longer window (--start -3y), a bigger area, or --mode iw: it covers almost all land.")
     if a.pick and products and sys.stdin.isatty():
         ans = input("Download which? (numbers separated by spaces, Enter to skip) ").split()
         if ans:
@@ -126,8 +127,12 @@ def cmd_info(a, ws: Workspace):
         for pol in prod.polarisations:
             l0 = prod.open(pol)
             n = l0.echo_index().size
-            log.info(f"  {pol.upper()}: {len(l0)} packets, {n} imaging echoes "
+            log.info(f"  {pol.upper()}: mode {l0.mode}, {len(l0)} packets, {n} imaging echoes "
                      f"({n / max(float(l0.headers['prf_hz'].max()), 1):.1f} s of data)")
+            if l0.mode != "SM":
+                bursts = l0.bursts()
+                log.info("      " + ", ".join(f"{sw}: {sum(b.swath == sw for b in bursts)} bursts"
+                                              for sw in sorted({b.swath for b in bursts})))
             if a.headers:
                 log.info(l0.summary())
         outs = sorted(ws.outputs.glob(f"{safe.name.removesuffix('.SAFE')}/slc_*.npz"))
@@ -140,7 +145,7 @@ def cmd_decode(a, ws: Workspace):
     safe = ws.find_product(a.product)
     out = ws.output_dir(safe)
     decode_product(safe, pol=a.pol, first=a.first, count=a.count, fig_dir=out / "figures",
-                   out_dir=out if a.save else None, plots=not a.no_plots)
+                   out_dir=out if a.save else None, plots=not a.no_plots, swath=a.swath)
 
 
 def cmd_focus(a, ws: Workspace):
@@ -149,7 +154,8 @@ def cmd_focus(a, ws: Workspace):
     out = ws.output_dir(safe)
     slcs = focus_product(safe, pols=a.pols.split(",") if a.pols else None, first=a.first, count=a.count,
                          range_window=a.range_window, azimuth_window=a.azimuth_window, out_dir=out,
-                         plots=not a.no_plots)
+                         plots=not a.no_plots, swaths=a.swaths.split(",") if a.swaths else None,
+                         bursts=a.bursts)
     log.info(f"\nSLCs in {out}: " + ", ".join(f"slc_{p}.npz {s.shape}" for p, s in slcs.items()))
     log.info(f"next: `sarfocus show {out / ('slc_' + next(iter(slcs)) + '.npz')}`, or in Python: "
              "from sarfocus.slc import SLC; slc = SLC.load(...)")
@@ -169,20 +175,10 @@ def cmd_show(a, ws: Workspace):
 
 
 def cmd_demo(a, ws: Workspace):
-    from .pipeline import decode_product, focus_product
-    from .stripmap.simulate import write_fake_product
-    safe = ws.data / "S1X_DEMO_RAW.SAFE"
-    if not any(safe.glob("*.dat")):
-        log.info("writing a synthetic Stripmap product (bright points + clutter, ~3 min the first time)...")
-        write_fake_product(safe, n_az=a.size, n_rg=max(3 * a.size // 4, 2048), n_clutter=a.clutter)
-    out = ws.output_dir(safe)
-    decode_product(safe, pol="hh", count=a.size, fig_dir=out / "figures", plots=not a.no_plots)
-    focus_product(safe, count=a.size, out_dir=out, plots=not a.no_plots)
+    from .pipeline import run_demo
+    out = run_demo(ws, a.mode, size=a.size, clutter=a.clutter, bursts=a.bursts, plots=not a.no_plots)
     if not a.no_plots:
-        from .pipeline import plot_slc_file
-        from .slc import SLC
-        plot_slc_file(SLC.load(out / "slc_hh.npz"), out / "figures" / "slc_hh_quicklook.png")
-    log.info(f"\ndemo done: figures in {out / 'figures'}")
+        log.info(f"\ndemo done: figures in {out / 'figures'}")
 
 
 def cmd_app(a, ws: Workspace):
@@ -223,7 +219,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--start", default="-1y", help="YYYY-MM-DD, or relative: -30d, -6m, -2y (default -1y)")
     p.add_argument("--end", default="today", help="YYYY-MM-DD (inclusive) or today (default)")
     p.add_argument("--mode", default="sm", choices=["sm", "iw", "ew", "wv", "any"],
-                   help="acquisition mode (default sm = Stripmap, the one sarfocus focuses)")
+                   help="acquisition mode: sm Stripmap (default), iw, ew, wv. All can be focused")
     p.add_argument("--level", default="raw", choices=["raw", "slc", "grd", "ocn", "any"],
                    help="product level (default raw = Level-0)")
     p.add_argument("--orbit", choices=["asc", "desc"], help="orbit direction")
@@ -250,18 +246,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     def product_args(p, count):
         p.add_argument("product", nargs="?", help="path, name or search number (default: newest .SAFE in data/)")
-        p.add_argument("--first", type=int, help="first echo (default: a block centred in the acquisition)")
-        p.add_argument("--count", type=int, default=count, help=f"number of echoes (default {count})")
+        p.add_argument("--first", type=int, help="Stripmap: first echo (default: a block centred in the acquisition)")
+        p.add_argument("--count", type=int, default=count, help=f"Stripmap: number of echoes (default {count})")
         p.add_argument("--no-plots", action="store_true", help="skip the pedagogic figures (faster)")
 
     p = add("decode", cmd_decode, "step 0: decode Level-0 echoes and plot every sub-step")
     product_args(p, 4096)
     p.add_argument("--pol", help="hh, hv, vv or vh (default: the first one)")
+    p.add_argument("--swath", help="IW / EW / WV: beam to decode, e.g. iw2 (one whole burst is decoded)")
     p.add_argument("--save", action="store_true", help="save the decoded echoes to raw_<pol>_<first>_<count>.npz")
 
-    p = add("focus", cmd_focus, "steps 1-6: Range-Doppler focusing into SLC images")
+    p = add("focus", cmd_focus, "focus into SLC images, whatever the mode (SM, IW, EW, WV)")
     product_args(p, 8192)
     p.add_argument("--pols", help="comma separated, e.g. hh,hv (default: all)")
+    p.add_argument("--swaths", help="IW / EW / WV: comma separated, e.g. iw1,iw2 (default: all)")
+    p.add_argument("--bursts", type=int, default=3,
+                   help="IW / EW: bursts per sub-swath; WV: vignettes per beam (default 3, 0 = all)")
     p.add_argument("--range-window", default="hamming", help="hamming, kaiser2.5 or none")
     p.add_argument("--azimuth-window", default="hamming", help="hamming, kaiser2.5 or none")
 
@@ -271,8 +271,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", help="PNG path (default: next to the SLC)")
 
     p = add("demo", cmd_demo, "decode + focus a synthetic product: no download needed")
-    p.add_argument("--size", type=int, default=4096, help="echoes in the synthetic product (default 4096)")
-    p.add_argument("--clutter", type=int, default=400, help="number of random scatterers (default 400)")
+    p.add_argument("--mode", default="sm", choices=["sm", "iw", "ew", "wv"], help="acquisition mode (default sm)")
+    p.add_argument("--bursts", type=int, default=2, help="IW / EW / WV: bursts per beam (default 2)")
+    p.add_argument("--size", type=int, default=4096, help="SM: echoes in the synthetic product (default 4096)")
+    p.add_argument("--clutter", type=int, default=400, help="SM: number of random scatterers (default 400)")
     p.add_argument("--no-plots", action="store_true")
     return ap
 

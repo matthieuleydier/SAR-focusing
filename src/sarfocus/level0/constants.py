@@ -46,9 +46,11 @@ SIGNAL_TYPES = {0: "echo", 1: "noise", 8: "Tx cal", 9: "Rx cal", 10: "EPDN cal",
 POLARISATIONS = {0: "H tx", 1: "H tx, H rx", 2: "H tx, V rx", 3: "H tx, V+H rx",
                  4: "V tx", 5: "V tx, H rx", 6: "V tx, V rx", 7: "V tx, V+H rx"}
 
-# ECC number = which measurement mode / beam. Stripmap swaths are S1..S6.
-ECC_NAMES = {1: "S1", 2: "S2", 3: "S3", 4: "S4", 5: "S5", 6: "S6",
-             8: "IW", 9: "WV1", 10: "S5-N", 11: "S6-N", 12: "EW", 13: "WV2"}
+# ECC number = which measurement mode / beam (table 3.2-4). S5 has a northern (N) and a
+# southern (S) version. Codes 11-14 and 25-27 are Stripmap without interleaved calibration.
+ECC_NAMES = {1: "S1", 2: "S2", 3: "S3", 4: "S4", 5: "S5-N", 6: "S6", 8: "IW", 9: "WV", 10: "S5-S",
+             11: "S1 (no ical)", 12: "S2 (no ical)", 13: "S3 (no ical)", 14: "S4 (no ical)",
+             25: "S5-N (no ical)", 26: "S5-S (no ical)", 27: "S6 (no ical)", 32: "EW"}
 
 # ---------------------------------------------------------------------------
 # FDBAQ: Flexible Dynamic Block Adaptive Quantisation
