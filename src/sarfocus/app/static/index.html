@@ -63,6 +63,14 @@
   @media (prefers-reduced-motion: reduce) { #modesvg .b { animation: none; opacity: .75; } }
   #demo { width: 100%; margin-top: 6px; }
   .leaflet-container.drawing { cursor: crosshair; }
+  #toast { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 2000; max-width: 640px;
+           padding: 8px 14px; border-radius: 6px; background: #b00020; color: #fff; box-shadow: 0 3px 12px #0004;
+           display: none; } #toast.ok { background: #187a3d; }
+  #place-hits button { text-align: left; } #place-hits:empty { display: none; }
+  #bulk { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 8px 0 4px; }
+  #bulk .grow { flex: 1; } th.cb, td.cb { width: 18px; padding-right: 0; }
+  #c-why { margin-top: 4px; } #c-why:empty, #c-msg:empty { display: none; }
+  #c-msg { margin-top: 6px; padding: 6px 8px; border-radius: 5px; background: #fdecee; color: #b00020; }
 </style>
 </head>
 <body>
@@ -75,6 +83,7 @@
     <div><input id="place" type="text" placeholder="a place: Toulouse, Etna, Svalbard..."></div>
     <button id="go-place" style="flex:0">Find</button>
   </div>
+  <div class="chips" id="place-hits"></div>
   <div class="chips">
     <button id="mode-box" title="click and drag on the map">▭ Draw a box</button>
     <button id="mode-point" title="click on the map">◎ Click a point</button>
@@ -129,6 +138,7 @@
   </div>
   <div class="hint">Level-0 of every mode can be focused. IW covers almost all land; Stripmap only a few areas; EW the polar seas; WV the open ocean.</div>
   <button id="search" class="primary">Search</button>
+  <button id="reset" style="width:100%; margin-top:6px" title="clear the area, the results and the selection">⟲ New search</button>
   <div id="status"></div>
 </div>
 
@@ -143,10 +153,15 @@
   </div>
   <svg id="timeline" height="150"></svg>
   <div class="hint">One row per relative orbit: the same row = the same viewing geometry (what interferometry needs).</div>
-  <div style="max-height:34vh; overflow:auto; margin-top:6px">
+  <div id="bulk">
+    <span id="bulk-n" class="hint grow">Tick several rows to download or focus them together.</span>
+    <button id="bulk-dl" disabled>↓ Download selected</button>
+    <button id="bulk-focus" disabled>▶ Focus selected</button>
+  </div>
+  <div style="max-height:34vh; overflow:auto; margin-top:2px">
     <table>
-      <thead><tr><th>#</th><th>date (UTC)</th><th>sat</th><th>beam</th><th>pass</th><th>rel</th><th>cover</th><th>GB</th><th></th></tr></thead>
-      <tbody id="rows"><tr><td colspan="9" class="hint">Search to see results.</td></tr></tbody>
+      <thead><tr><th class="cb"><input type="checkbox" id="check-all" title="select all"></th><th>#</th><th>date (UTC)</th><th>sat</th><th>beam</th><th>pass</th><th>rel</th><th>cover</th><th>GB</th><th></th></tr></thead>
+      <tbody id="rows"><tr><td colspan="10" class="hint">Search to see results.</td></tr></tbody>
     </table>
   </div>
   <div id="card" style="display:none">
@@ -157,6 +172,8 @@
       <button id="c-download">↓ Download</button>
       <button id="c-focus">▶ Focus</button>
     </div>
+    <div class="hint" id="c-why"></div>
+    <div id="c-msg"></div>
     <div class="row" id="focus-opts">
       <div class="only-sm"><label>echoes</label><input id="count" type="number" value="8192" step="1024" min="1024"></div>
       <div class="only-bursts"><label id="bursts-label">bursts per sub-swath</label><input id="bursts" type="number" value="3" min="0" step="1" title="around the middle of the acquisition; 0 = all"></div>
@@ -174,6 +191,7 @@
   </div>
 </div>
 
+<div id="toast"></div>
 <dialog id="login">
   <form method="dialog" id="login-form">
     <b>Copernicus Data Space account</b>
@@ -191,7 +209,8 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const ASC = '#2a6fdb', DESC = '#e8743b', AOI_C = '#c0392b';
-const state = { ring: null, aoiName: null, products: [], layers: [], sel: null, credentials: false, drawMode: null, modes: {} };
+const state = { ring: null, aoiName: null, products: [], layers: [], sel: null, credentials: false, drawMode: null, modes: {},
+                checked: new Set(), busy: { download: false, focus: false } };
 
 // ------------------------------------------------------------------ API
 async function api(path, body) {
@@ -201,7 +220,18 @@ async function api(path, body) {
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 }
-function status(msg, cls = '') { $('status').innerHTML = msg; $('status').className = cls; }
+function status(msg, cls = '') {
+  $('status').innerHTML = msg; $('status').className = cls;
+  if (cls === 'err') toast(msg);                       // errors must be seen, wherever you clicked
+}
+let toastTimer = null;
+function toast(msg, cls = '') {
+  const t = $('toast'); t.textContent = msg; t.className = cls; t.style.display = 'block';
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.display = 'none', 7000);
+}
+$('toast').onclick = () => $('toast').style.display = 'none';
+// an error that belongs to the selected product: shown in its card (and as a toast)
+function cardError(msg) { $('c-msg').textContent = msg; toast(msg); }
 
 // ------------------------------------------------------------------ map + area
 const map = L.map('map', { zoomControl: true }).setView([45, 5], 4);
@@ -239,6 +269,16 @@ function setDrawMode(m) {
 $('mode-box').onclick = () => setDrawMode('box');
 $('mode-point').onclick = () => setDrawMode('point');
 $('clear-aoi').onclick = () => { setAOI(null); setDrawMode(null); };
+
+async function newSearch() {
+  setAOI(null); setDrawMode(null); $('place').value = ''; $('place-hits').innerHTML = '';
+  showResults([]); $('rows').innerHTML = '<tr><td colspan="10" class="hint">Search to see results.</td></tr>';
+  $('job').style.display = 'none'; $('gallery').innerHTML = ''; status('');
+  map.setView([45, 5], 4);
+  try { await api('/api/reset', {}); } catch (e) { status(e.message, 'err'); }
+  $('place').focus();
+}
+$('reset').onclick = newSearch;
 $('radius').oninput = () => state.ring && state.ring.length === 1 && setAOI(state.ring, state.aoiName, false);
 
 let boxStart = null, boxRect = null;
@@ -264,12 +304,21 @@ map.on('click', (e) => {
 
 async function findPlace() {
   const q = $('place').value.trim(); if (!q) return;
-  status('looking up ' + q + '…');
-  try { const r = await api('/api/geocode?q=' + encodeURIComponent(q)); setAOI(r.ring, r.name); status(''); }
-  catch (e) { status(e.message, 'err'); }
+  status('looking up ' + q + '…'); $('place-hits').innerHTML = '';
+  try {
+    const r = await api('/api/geocode?q=' + encodeURIComponent(q));
+    const hits = r.results || [{ name: r.name, ring: r.ring }];
+    setAOI(hits[0].ring, hits[0].name); status('');
+    if (hits.length > 1) {                  // "Paris": the city, or Paris, Texas?
+      $('place-hits').innerHTML = '<span class="hint">other matches:</span>' + hits.slice(1).map((h, k) =>
+        `<button data-k="${k + 1}" title="${h.km2 ? h.km2 + ' km²' : 'point'}">${h.name}</button>`).join('');
+      $('place-hits').querySelectorAll('button').forEach(b => b.onclick = () => {
+        const h = hits[+b.dataset.k]; setAOI(h.ring, h.name); });
+    }
+  } catch (e) { status(e.message, 'err'); }
 }
 $('go-place').onclick = findPlace;
-$('place').onkeydown = (e) => e.key === 'Enter' && findPlace();
+$('place').addEventListener('keydown', (e) => { if (e.key === 'Enter') findPlace(); });
 
 // ------------------------------------------------------------------ dates
 const iso = (d) => d.toISOString().slice(0, 10);
@@ -304,9 +353,10 @@ const pass = (p) => p.orbit_direction === 'ASCENDING' ? 'asc' : (p.orbit_directi
 
 function showResults(products) {
   state.products = products; state.sel = null; footLayer.clearLayers(); state.layers = [];
+  state.checked = new Set(); $('check-all').checked = false; updateBulk();
   $('card').style.display = 'none';
   const rows = $('rows'); rows.innerHTML = '';
-  if (!products.length) rows.innerHTML = '<tr><td colspan="9" class="hint">No acquisition.</td></tr>';
+  if (!products.length) rows.innerHTML = '<tr><td colspan="10" class="hint">No acquisition.</td></tr>';
   products.forEach((p, i) => {
     const lay = p.footprint.length ? L.polygon(p.footprint.map(([x, y]) => [y, x]),
       { color: colour(p), weight: 1, fillOpacity: .03 }).on('click', () => select(i)).addTo(footLayer) : null;
@@ -314,11 +364,12 @@ function showResults(products) {
     state.layers.push(lay);
     const tr = document.createElement('tr');
     const cov = p.coverage == null ? '?' : Math.round(100 * p.coverage) + '%';
-    tr.innerHTML = `<td>${i}</td><td>${p.date}</td><td>${p.platform}</td><td>${p.beam}</td>` +
+    tr.innerHTML = `<td class="cb"><input type="checkbox" data-i="${i}"></td><td>${i}</td><td>${p.date}</td><td>${p.platform}</td><td>${p.beam}</td>` +
       `<td class="${pass(p)}">${pass(p)}</td><td>${p.relative_orbit ?? '?'}</td><td>${cov}</td>` +
       `<td>${(p.size_mb / 1e3).toFixed(1)}</td><td>${p.slcs.length ? '<span class="tag ok">focused</span>' :
         (p.downloaded ? '<span class="tag dl">here</span>' : '')}${p.focusable ? '' : ' <span class="tag">no focus</span>'}</td>`;
-    tr.onclick = () => select(i);
+    tr.onclick = (e) => { if (e.target.type !== 'checkbox') select(i); };
+    tr.querySelector('input').onchange = (e) => { e.target.checked ? state.checked.add(i) : state.checked.delete(i); updateBulk(); };
     rows.appendChild(tr);
   });
   drawTimeline(products);
@@ -365,7 +416,13 @@ function select(i) {
     `<span class="${pass(p)}">${p.orbit_direction || '?'}</span>, relative orbit ${p.relative_orbit ?? '?'} · ` +
     `${(p.size_mb / 1e3).toFixed(1)} GB zipped` + (p.online ? '' : ' · <b>offline archive</b>');
   $('c-download').disabled = p.downloaded; $('c-download').textContent = p.downloaded ? '✓ Downloaded' : '↓ Download';
-  $('c-focus').disabled = !(p.downloaded && p.focusable);
+  $('c-focus').disabled = !(p.downloaded && p.focusable) || state.busy.focus;
+  $('c-download').disabled = p.downloaded || state.busy.download;
+  $('c-msg').textContent = '';
+  $('c-why').textContent = !p.focusable ? `Focus: only Level-0 (RAW) products can be focused, this one is ${p.product_type}.`
+    : !p.downloaded ? 'Download it first, then Focus.'
+    : state.busy.focus ? 'A focusing is running: wait for it to finish.'
+    : `Downloaded: ${p.safe || 'in data/'}`;
   $('c-focus').title = p.focusable ? (p.downloaded ? '' : 'download it first') : 'sarfocus focuses Level-0 (RAW) products only';
   $('c-download').style.display = $('c-focus').style.display = $('focus-opts').style.display = '';
   showOptions(p.mode);
@@ -420,35 +477,89 @@ async function follow(job, onDone) {
   tick();
 }
 
-$('c-download').onclick = async () => {
-  const i = state.sel; if (!(await ensureLogin())) return;
-  $('c-download').disabled = true;
+async function startDownload(indexes) {
+  if (!(await ensureLogin())) return;
+  state.busy.download = true; updateBulk(); $('c-download').disabled = true; $('c-msg').textContent = '';
   try {
-    const job = await api('/api/download', { index: i });
-    follow(job, (j) => {
-      if (j.state === 'done') { state.products[i].downloaded = true; refreshRow(i); }
-      $('c-download').disabled = j.state === 'done';
-      if (state.sel === i) select(i);
-      $('job').style.display = '';
+    const job = await api('/api/download', { indexes });
+    follow(job, async (j) => {
+      state.busy.download = false;
+      if (j.state === 'error') cardError(j.message);
+      await refreshFlags();
+      if (j.state === 'done') toast(indexes.length > 1 ? `${indexes.length} products downloaded.` : 'Downloaded: you can Focus it now.', 'ok');
     });
-  } catch (e) { $('c-download').disabled = false; status(e.message, 'err'); }
-};
+  } catch (e) { state.busy.download = false; updateBulk(); if (state.sel != null) select(state.sel); cardError(e.message); }
+}
 
-$('c-focus').onclick = async () => {
-  const i = state.sel; $('c-focus').disabled = true; $('gallery').innerHTML = '';
+async function startFocus(indexes) {
+  state.busy.focus = true; updateBulk(); $('c-focus').disabled = true; $('gallery').innerHTML = ''; $('c-msg').textContent = '';
   try {
-    const job = await api('/api/focus', { index: i, count: +$('count').value, pols: $('pols').value,
+    const job = await api('/api/focus', { indexes, count: +$('count').value, pols: $('pols').value,
       swaths: $('swaths').value, bursts: $('bursts').value, plots: $('plots').checked });
-    follow(job, (j) => {
-      $('c-focus').disabled = false;
+    follow(job, async (j) => {
+      state.busy.focus = false;
+      await refreshFlags();
+      if (j.state === 'error') return cardError(j.message);
       if (j.state === 'done') {
-        state.products[i].slcs = j.result.slcs; refreshRow(i);
-        if (state.sel === i) showFigures(j.result);
+        if (state.sel == null || indexes.includes(state.sel)) showFigures(j.result);
         $('gallery').scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
     });
-  } catch (e) { $('c-focus').disabled = false; status(e.message, 'err'); }
+  } catch (e) { state.busy.focus = false; updateBulk(); if (state.sel != null) select(state.sel); cardError(e.message); }
+}
+
+$('c-download').onclick = () => startDownload([state.sel]);
+$('c-focus').onclick = () => startFocus([state.sel]);
+
+// ---- several products at once
+function checkedList() { return [...state.checked].sort((a, b) => a - b); }
+function updateBulk() {
+  const idx = checkedList(), ps = idx.map(i => state.products[i]);
+  const toGet = ps.filter(p => !p.downloaded), toFocus = ps.filter(p => p.downloaded && p.focusable);
+  const gb = toGet.reduce((a, p) => a + p.size_mb / 1e3, 0);
+  $('bulk-n').textContent = idx.length ? `${idx.length} selected` + (toGet.length ? ` · ${toGet.length} to download (${gb.toFixed(1)} GB)` : '')
+    : 'Tick several rows to download or focus them together.';
+  $('bulk-dl').disabled = !toGet.length || state.busy.download;
+  $('bulk-focus').disabled = !toFocus.length || state.busy.focus;
+  $('bulk-focus').title = idx.length && !toFocus.length ? 'download them first' : '';
+  $('check-all').checked = idx.length > 0 && idx.length === state.products.length;
+}
+function bulkCard(title) {
+  document.querySelectorAll('#rows tr').forEach(r => r.classList.remove('sel'));
+  state.sel = null; $('card').style.display = ''; $('gallery').innerHTML = '';
+  $('c-name').textContent = title; $('c-info').textContent = ''; $('c-why').textContent = ''; $('c-msg').textContent = '';
+  $('c-download').style.display = $('c-focus').style.display = 'none'; $('focus-opts').style.display = '';
+  const modes = [...new Set(checkedList().map(i => state.products[i].mode))];
+  if (modes.length === 1) showOptions(modes[0]);
+  $('card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+$('check-all').onchange = (e) => {
+  state.checked = new Set(e.target.checked ? state.products.map((_, i) => i) : []);
+  document.querySelectorAll('#rows input[type=checkbox]').forEach(c => c.checked = e.target.checked);
+  updateBulk();
 };
+$('bulk-dl').onclick = () => {
+  const idx = checkedList().filter(i => !state.products[i].downloaded);
+  bulkCard(`Downloading ${idx.length} product(s): #${idx.join(', #')}`); startDownload(idx);
+};
+$('bulk-focus').onclick = () => {
+  const idx = checkedList().filter(i => state.products[i].downloaded && state.products[i].focusable);
+  bulkCard(`Focusing ${idx.length} product(s): #${idx.join(', #')}`); startFocus(idx);
+};
+
+// the server knows what is on disk: ask it after every job
+async function refreshFlags() {
+  try {
+    const st = await api('/api/state');
+    (st.last_search.products || []).forEach((q, i) => {
+      const p = state.products[i]; if (!p || p.name !== q.name) return;
+      p.downloaded = q.downloaded; p.safe = q.safe; p.slcs = q.slcs; refreshRow(i);
+    });
+  } catch (e) { /* keep the page as it is */ }
+  updateBulk();
+  if (state.sel != null) { const keep = $('job').style.display; const g = $('gallery').innerHTML;
+    select(state.sel); $('job').style.display = keep; if (g) $('gallery').innerHTML = g; }
+}
 
 function refreshRow(i) {
   const p = state.products[i], td = document.querySelectorAll('#rows tr')[i]?.lastElementChild;

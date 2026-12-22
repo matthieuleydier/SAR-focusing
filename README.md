@@ -60,7 +60,8 @@ uv run sarfocus app          # opens http://127.0.0.1:8765 in your browser, Ctrl
 
 A page with three columns: the controls, the map, the results.
 
-1. **Where**: type a place and press *Find*, or *Draw a box* (click and drag on the map), or
+1. **Where**: type a place and press *Enter* or *Find* (other places with the same name are listed
+   below the box, click one to switch), or *Draw a box* (click and drag on the map), or
    *Click a point* (with a radius in km).
 2. **When**: two dates, or a quick window (last month, 6 months, 1 year, 3 years, all).
 3. **What**: mode (Stripmap by default), level, pass, relative orbit, satellite, minimum share of the area covered.
@@ -68,10 +69,15 @@ A page with three columns: the controls, the map, the results.
    **Try it on a synthetic product** runs the whole chain in that mode without any download.
 4. **Search**: the footprints appear on the map, a timeline (one row per relative orbit, dot size =
    share of your area covered) and a table. Click a row, a dot or a footprint to select it.
+   Tick several rows (or the box in the header for all) and use **Download selected** /
+   **Focus selected**: they run one after the other, in one job. **New search** clears the area,
+   the results and the selection.
 5. **Download** (asks for your CDSE login once if it is not in the environment / `~/.netrc`;
    kept in memory only), then **Focus**: progress bar, the step-by-step log, and every figure of
    the focusing in a gallery, with a caption. The options follow the mode: number of echoes in
-   Stripmap, sub-swaths and bursts in IW / EW, vignettes in WV.
+   Stripmap, sub-swaths and bursts in IW / EW, vignettes in WV. Under the buttons, a line says
+   why Focus is not available (not downloaded yet, not a Level-0 product, a focusing already
+   running), and errors pop up at the top of the page.
 
 The page talks to a small server on your own computer only (127.0.0.1); it uses the same
 functions as the commands below, and the same `data/` and `outputs/` folders, so you can mix both.

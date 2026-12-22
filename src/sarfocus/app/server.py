@@ -10,11 +10,12 @@ Long jobs (download, focus) run in a background thread; the page polls their pro
 
     GET  /                      the page
     GET  /api/state             workspace, downloaded products, last search, credentials known?
-    GET  /api/geocode?q=...     place name -> AOI (OpenStreetMap)
+    GET  /api/geocode?q=...     place name -> up to 5 matching areas (OpenStreetMap)
     POST /api/search            {ring, start, end, mode, level, orbit, relorbit, platform, pol, min_coverage}
     POST /api/login             {user, password, totp}: a CDSE token, kept in memory only
-    POST /api/download          {index}            -> {job}
-    POST /api/focus             {index | product, pols, count, swaths, bursts, plots} -> {job}
+    POST /api/reset             forget the last search
+    POST /api/download          {index} or {indexes: [...]}  -> {job}  (one after the other)
+    POST /api/focus             {index | indexes | product, pols, count, swaths, bursts, plots} -> {job}
     POST /api/demo              {mode}             -> {job}: synthetic product, no download
     GET  /api/modes             what SM, IW, EW, WV are, for the explanations in the page
     GET  /api/jobs/<id>         {state, progress, message, log, result}
@@ -96,14 +97,14 @@ class App:
         return load_results(self.ws.search_file)
 
     def product_rows(self, products):
-        have = {p.name for p in self.ws.products()}
         rows = []
         for i, p in enumerate(products):
-            safe = p.name.removesuffix(".SAFE") + ".SAFE"
+            safe = self.ws.safe_for(p.name)
             d = p.to_dict()
             d.update(index=i, date=f"{p.start_dt:%Y-%m-%d %H:%M}", platform=p.platform, beam=p.beam,
                      mode=p.mode, product_type=p.product_type, polarisation=p.polarisation, focusable=p.focusable,
-                     downloaded=safe in have, slcs=self.slcs_of(safe))
+                     downloaded=safe is not None, safe=str(safe) if safe else None,
+                     slcs=self.slcs_of(safe.name) if safe else [])
             rows.append(d)
         return rows
 
@@ -161,8 +162,17 @@ class App:
                 "jobs": [j.to_dict() for j in self.jobs.values() if j.state == "running"]}
 
     def api_geocode(self, q):
-        aoi = AOI.from_place(q["q"])
-        return {"name": aoi.name, "aoi": aoi.to_geojson(), "ring": aoi.ring}
+        from ..catalog.aoi import geocode
+        hits = geocode(q["q"], limit=5)
+        return {"results": [{"name": a.name, "ring": a.ring, "km2": round(a.area_km2())} for a in hits],
+                # the best match, as before
+                "name": hits[0].name, "aoi": hits[0].to_geojson(), "ring": hits[0].ring}
+
+    def api_reset(self, _b):
+        """Forget the last search (the downloaded products and outputs stay)."""
+        if self.ws.search_file.exists():
+            self.ws.search_file.unlink()
+        return {"ok": True}
 
     def api_search(self, b):
         if b.get("where"):
@@ -195,52 +205,93 @@ class App:
         self.token = (tok, time.time())
         return {"ok": True}
 
+    def _indexes(self, b, products):
+        idx = b.get("indexes")
+        idx = [int(i) for i in (idx if idx is not None else [b["index"]])]
+        if not idx:
+            raise ValueError("select at least one product")
+        bad = [i for i in idx if not 0 <= i < len(products)]
+        if bad:
+            raise LookupError(f"no product #{bad[0]} in the last search ({len(products)} products)")
+        return list(dict.fromkeys(idx))
+
     def api_download(self, b):
+        """Download one or several products of the last search, one after the other, in one job."""
         products, *_ = self.results()
-        p = products[int(b["index"])]
-        need = p.size_mb / 1e3 * 2
+        todo = [(i, products[i]) for i in self._indexes(b, products) if self.ws.safe_for(products[i].name) is None]
+        need = sum(p.size_mb for _, p in todo) / 1e3 * 2
         free = cdse.disk_free_gb(self.ws.data)
         if need > free:
-            raise RuntimeError(f"not enough disk space: {need:.1f} GB needed, {free:.0f} GB free")
-        token = None if (self.ws.data / (p.name.removesuffix(".SAFE") + ".SAFE")).exists() else self.get_token()
+            raise RuntimeError(f"not enough disk space: {need:.1f} GB needed (zip + unzipped), {free:.0f} GB free")
+        token = self.get_token() if todo else None
+        n = len(todo)
 
         def run(job):
-            def progress(done, total, t0):
-                if done < 0:
-                    job.progress, job.message = None, "unzipping..."
-                    return
-                rate = done / max(time.time() - t0, 1e-3) / 1e6
-                job.progress = done / total if total else None
-                job.message = f"{done / 1e9:.2f} / {total / 1e9:.2f} GB, {rate:.1f} MB/s"
-            path = cdse.download(p, self.ws.data, token=token, progress=progress)
-            log.info(f"downloaded {path}")
-            return {"safe": str(path), "name": path.name}
+            done_list = []
+            for k, (i, p) in enumerate(todo):
+                head = f"[{k + 1}/{n}] #{i} " if n > 1 else ""
 
-        return self.start_job("download", p.name, run).to_dict()
+                def progress(done, total, t0, k=k, head=head):
+                    if done < 0:
+                        job.progress, job.message = (k + 0.99) / n, f"{head}unzipping..."
+                        return
+                    rate = done / max(time.time() - t0, 1e-3) / 1e6
+                    frac = done / total if total else 0
+                    job.progress = (k + frac) / n if total else None
+                    job.message = f"{head}{done / 1e9:.2f} / {total / 1e9:.2f} GB, {rate:.1f} MB/s"
+                log.info(f"{head}downloading {p.name}")
+                path = cdse.download(p, self.ws.data, token=self.get_token(), progress=progress)
+                log.info(f"{head}-> {path}")
+                done_list.append({"index": i, "safe": str(path), "name": path.name})
+            return {"downloaded": done_list}
+
+        label = todo[0][1].name if n == 1 else f"{n} products"
+        if not todo:
+            label = "already downloaded"
+        return self.start_job("download", label, run).to_dict()
 
     def api_focus(self, b):
+        """Focus one or several downloaded products, one after the other, in one job."""
         from ..pipeline import focus_product, plot_slc_file
         if b.get("product"):
-            safe = self.ws.find_product(b["product"])
+            safes = [self.ws.find_product(b["product"])]
         else:
-            safe = self.ws.find_product(str(int(b["index"])))
+            products, *_ = self.results()
+            safes = []
+            for i in self._indexes(b, products):
+                safe = self.ws.safe_for(products[i].name)
+                if safe is None:
+                    raise FileNotFoundError(f"#{i} is not downloaded yet ({products[i].name}): download it first")
+                if not products[i].focusable:
+                    raise ValueError(f"#{i} is a {products[i].product_type} product: only Level-0 RAW can be focused")
+                safes.append(safe)
+
         def names(key):
             return [s for s in (b.get(key) or "").replace(" ", "").split(",") if s] or None
         options = dict(pols=names("pols"), swaths=names("swaths"), count=int(b.get("count") or 8192),
                        bursts=int(b["bursts"]) if b.get("bursts") not in (None, "") else 3,
                        plots=bool(b.get("plots", True)))
-        out = self.ws.output_dir(safe)
+        n = len(safes)
 
         def run(job):
-            slcs = focus_product(safe, out_dir=out, **options)
-            figs = out / "figures"
-            for old in figs.glob("slc_*_quicklook.png"):
-                old.unlink()
-            for key in list(slcs)[:6]:                      # a few quick looks are enough
-                plot_slc_file(slcs[key], figs / f"slc_{key}_quicklook.png")
-            return self.focus_result(safe.name)
+            results = []
+            for k, safe in enumerate(safes):
+                if n > 1:
+                    log.info(f"===== [{k + 1}/{n}] {safe.name}")
+                    job.progress = k / n
+                out = self.ws.output_dir(safe)
+                slcs = focus_product(safe, out_dir=out, **options)
+                figs = out / "figures"
+                for old in figs.glob("slc_*_quicklook.png"):
+                    old.unlink()
+                for key in list(slcs)[:6]:                      # a few quick looks are enough
+                    plot_slc_file(slcs[key], figs / f"slc_{key}_quicklook.png")
+                results.append(self.focus_result(safe.name))
+            last = dict(results[-1])
+            last["all"] = results
+            return last
 
-        return self.start_job("focus", safe.name, run).to_dict()
+        return self.start_job("focus", safes[0].name if n == 1 else f"{n} products", run).to_dict()
 
     def focus_result(self, safe_name):
         figures = self.figures(safe_name)
@@ -288,7 +339,7 @@ def make_handler(app: App, port: int):
     allowed_origins = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
     get_routes = {"/api/state": app.api_state, "/api/geocode": app.api_geocode, "/api/figures": app.api_figures,
                   "/api/modes": app.api_modes}
-    post_routes = {"/api/search": app.api_search, "/api/login": app.api_login,
+    post_routes = {"/api/search": app.api_search, "/api/login": app.api_login, "/api/reset": app.api_reset,
                    "/api/download": app.api_download, "/api/focus": app.api_focus,
                    "/api/demo": app.api_demo}
 
