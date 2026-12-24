@@ -175,11 +175,11 @@ def test_download_several_then_focus_is_possible(server, tmp_path, monkeypatch):
     monkeypatch.setenv("CDSE_PASS", "p")
     got = []
 
-    def fake_download(p, dest, unzip=True, keep_zip=False, token=None, progress=None):
+    def fake_download(p, dest, unzip=True, keep_zip=False, token=None, progress=None, on_wait=None):
         # the folder inside the zip ends with another product id than the catalogue name
         safe = dest / (p.name.removesuffix(".SAFE").rsplit("_", 1)[0] + "_FFFF.SAFE")
         safe.mkdir(parents=True)
-        progress(50, 100, 0)
+        progress(50, 100, 0, 0)
         got.append(p.name)
         return safe
 
