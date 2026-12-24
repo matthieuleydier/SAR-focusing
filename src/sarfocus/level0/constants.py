@@ -30,8 +30,8 @@ DELTA_T_SUPPL = 320 / (8 * F_REF)
 INTERNAL_DELAY_S = {
     "S1A": 0.4447e-6,    # ESA annotations, 2021 and 2022 (SM, IW, EW: the same within 1 ns)
     "S1B": 0.4370e-6,    # ESA annotations, 2021
-    "S1C": 0.4151e-6,    # what `sarfocus compare` measured on one Stripmap product, 2026-12-19
-    "S1D": 0.43e-6,      # unknown: mean of the others, right within a few metres
+    "S1C": 0.4307e-6,    # ESA annotation of one Stripmap product, 2026-12-19
+    "S1D": 0.4375e-6,    # unknown: mean of the others, right within a few metres
 }
 
 # ---- Range decimation: the on-board filter that sets the sampling rate ----

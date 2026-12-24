@@ -156,6 +156,9 @@ def compare_product(ours: SLC, esa_safe, raw_safe=None, out_dir=None, plots: boo
     if np.isfinite(delay_esa):
         notes.append(f"Delay inside the instrument: ESA removes {delay_esa * 1e6:.4f} us, we remove {delay_ours * 1e6:.4f} us. "
                      f"That explains {explained_m:+.2f} m of the {far_m:+.2f} m in range.")
+        if 0.5 < abs(far_m - explained_m) < 10:
+            notes.append(f"{far_m - explained_m:+.2f} m in range remain. A possible cause: ESA also adds a calibration constant to its range "
+                         "times (the 'SWST bias'), which is not written in the annotation.")
     elif abs(far_m) > 5 * meta["range_pixel_m"]:
         notes.append(f"Range shift: {far_m:+.1f} m = {2 * far_m / C_LIGHT * 1e6:+.3f} us. For reference, the receiver delay we add "
                      f"(DELTA_T_SUPPL) is {DELTA_T_SUPPL * 1e6:.3f} us = {DELTA_T_SUPPL * C_LIGHT / 2:.1f} m.")
