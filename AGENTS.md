@@ -2,7 +2,7 @@
 
 Context for any AI assistant (or person) starting to work on this repository.
 The [README](README.md) says how to *use* sarfocus; this file says why it is the way it is, how to
-change it, and what is proven or not. State of the project: **2026-12-24** (after PR #16).
+change it, and what is proven or not. State of the project: **2026-12-24** (after PR #18).
 
 ## The goal
 
@@ -64,6 +64,7 @@ The README has the [full layout](README.md#layout). To find your way:
 | Network and web page with the standard library only | `sarfocus app` is a local server on 127.0.0.1, one HTML page and Leaflet |
 | Focus only the searched area + 5 %, at full resolution | Faster, and no pixel is averaged away. Averaging is for the figures only |
 | Range shift fixed with ESA's measured delay, not a fitted number | Don't tune a constant to make one product look right: find the physical cause |
+| Two pixel sizes on the map | The whole map must fit in memory (`choose_grid`); the finer web tiles are read piece by piece in the SLC (`detail_zoom`, `read_detail`) |
 | Interferograms computed in radar geometry, then put on the map | `geocode_slc(slc, terrain).project(ifg)`; the map grid is the same for all dates |
 
 ## Conventions that are easy to break

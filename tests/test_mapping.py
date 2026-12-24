@@ -151,6 +151,51 @@ def test_files(island, tmp_path):
     assert step == pytest.approx(g.grid.mercator_step)
 
 
+def test_zooming_in_loses_nothing(island, tmp_path):
+    """The tiles made piece by piece, against the whole map computed directly with small pixels."""
+    from PIL import Image
+    slc, terrain, g = island
+    zoom = mapping.detail_zoom(g, slc)
+    assert zoom > g.grid.zoom
+    step = g.grid.ground_step(40.7) / 2 ** (zoom - g.grid.zoom)
+    assert step <= 1.05 * min(mapping.ground_pixel(slc)) < 2 * step
+    assert mapping.detail_zoom(g, slc, max_pixels=1) == g.grid.zoom           # too large: no finer tiles
+    f = 2 ** (zoom - g.grid.zoom)
+    b = g.grid
+    fine = mapping.geocode_slc(slc, terrain, grid=mapping.MapGrid(zoom, b.tx * f, b.ty * f, b.ntx * f, b.nty * f))
+    x = mapping.read_detail(g, slc, zoom, slice(0, b.shape[0]), slice(0, b.shape[1]))
+    ok = np.isfinite(x)
+    assert x.shape == fine.power.shape and not (ok & ~fine.inside).any() and ok.sum() > 0.98 * fine.inside.sum()
+    assert np.corrcoef(x[ok], fine.power[ok])[0, 1] > 0.98
+    # the files: same place, same pixels, and the page knows how deep it can go
+    mapping_export.write_map(tmp_path / "map", {"hh": g}, slcs={"hh": slc.save(tmp_path / "slc_hh.npz")}, tif=False)
+    info = json.loads((tmp_path / "map" / "map.json").read_text())
+    assert info["layers"][0]["zmax"] == zoom and info["pixel_m"] == pytest.approx(step, abs=0.06)
+    levels, seen = mapping_export.grey_range(g.power), 0
+    for p in (tmp_path / "map" / "hh" / str(zoom)).rglob("*.png"):
+        i, j = (int(p.stem) - b.ty * f) * 256, (int(p.parent.name) - b.tx * f) * 256
+        grey = np.asarray(Image.open(p)).astype(int)
+        want = mapping_export.to_grey(x[i:i + 256, j:j + 256], levels)
+        assert ((grey > 0) == (want > 0)).mean() > 0.999 and np.abs(grey - want).max() <= 1
+        seen += np.count_nonzero(grey)
+    assert seen == ok.sum()
+
+
+def test_one_bright_point_stays_one_point(island):
+    """A single bright sample is lost in the average of the whole map, not in the deepest zoom."""
+    slc, _, g = island
+    zoom = mapping.detail_zoom(g, slc)
+    i, j = np.argwhere(g.inside & (g.height < 0.1))[5000]
+    row, col = int(round(float(g.row[i, j]))), int(round(float(g.col[i, j])))
+    data = np.zeros_like(slc.data)
+    data[row, col] = 1
+    x = mapping.read_detail(g, SLC(data, slc.meta), zoom, slice(i - 8, i + 9), slice(j - 8, j + 9))
+    assert np.nanmax(x) > 0.3 and np.count_nonzero(x > 0) <= 9
+    k, l = np.unravel_index(np.nanargmax(x), x.shape)
+    f = 2 ** (zoom - g.grid.zoom)
+    assert abs((k + 0.5) / f - 8.5) < 1.1 and abs((l + 0.5) / f - 8.5) < 1.1
+
+
 def test_coarser_tiles_line_up():
     grid = mapping.MapGrid(10, 5, 7, 2, 1)
     x = np.full(grid.shape, np.nan, np.float32)
@@ -180,4 +225,10 @@ def test_old_slc_reads_the_orbit_in_the_product(tmp_path):
     from sarfocus.app.server import App
     from sarfocus.workspace import Workspace
     m = App(Workspace.default(tmp_path)).api_figures({"product": "S1X_OLD_RAW.SAFE"})["map"]
+    assert m["format"] == mapping_export.FORMAT and not m["outdated"]
+    # a map made before the deep zooms: the app makes it again
+    old_map = json.loads((out / "map" / "map.json").read_text())
+    old_map.pop("format")
+    (out / "map" / "map.json").write_text(json.dumps(old_map))
+    assert App(Workspace.default(tmp_path)).api_figures({"product": "S1X_OLD_RAW.SAFE"})["map"]["outdated"]
     assert m["folder"] == "/files/S1X_OLD_RAW/map" and m["layers"][0]["id"] == "hh"

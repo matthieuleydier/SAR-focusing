@@ -476,7 +476,8 @@ def map_product(slcs: dict, out_dir, safe=None, height: float | None = None, zoo
     """Put focused images on the map. slcs: {"hh": SLC or path of its .npz, ...}, all from one product.
     Writes out_dir/map/ (web page, tiles, GeoTIFF: see mapping_export.py) and, with plots=True,
     out_dir/figures/map_*.png. `safe`: the Level-0 product, needed only for the SLCs focused
-    before the orbit was saved with them. Returns {"hh": mapping.Geocoded, ...}."""
+    before the orbit was saved with them. The web tiles go down to the pixels of the SLC, unless `zoom` sets
+    the pixels of everything. Returns {"hh": mapping.Geocoded, ...}."""
     from . import mapping, mapping_viz
     from .mapping_export import write_map
     clock = _Clock()
@@ -526,10 +527,19 @@ def map_product(slcs: dict, out_dir, safe=None, height: float | None = None, zoo
                     _save(mapping_viz.plot_relief(g, same), fig / "map_3_relief.png")
                 if check is not None:
                     _save(mapping_viz.plot_check(g, check), fig / "map_5_check.png")
+                if zoom is None and mapping.detail_zoom(g, s) > grid.zoom:
+                    _save(mapping_viz.plot_detail(g, s), fig / "map_6_detail.png")
             _save(mapping_viz.plot_result(g, s), fig / f"map_4_result_{key}.png", dpi=130)
+        if zoom is None:
+            fine = mapping.detail_zoom(g, s)
+            step, best = grid.ground_step(lat) / 2 ** (fine - grid.zoom), min(mapping.ground_pixel(s))
+            clock(f"{key.upper()}: to zoom in, tiles with pixels of {step:.1f} m (zoom {fine}); a radar sample is "
+                  "{:.1f} m along the flight x {:.1f} m across".format(*mapping.ground_pixel(s)))
+            if step > 1.05 * best:
+                log.warning("  the image is too large to keep every detail on the map: focus a smaller area to see them")
         done[key] = g
         del s
-    page = write_map(out_dir / "map", done, flat)
+    page = write_map(out_dir / "map", done, flat, slcs=slcs if zoom is None else None)
     clock(f"map: {page}")
     return done
 
@@ -604,6 +614,7 @@ CAPTIONS = [
     ("map_3", "On the map, 3: without and with the terrain"),
     ("map_4", "On the map, 4: before, after, and what the relief hides"),
     ("map_5", "On the map, 5: is it in the right place?"),
+    ("map_6", "On the map, 6: what do we gain by zooming in?"),
     ("compare_0", "Our image against ESA's: every test at a glance"),
     ("compare_1", "Against ESA's: is every pixel in the right place?"),
     ("compare_2", "Against ESA's: coherence and phase difference"),

@@ -1,6 +1,7 @@
 """The image on the map, as files.
 
-    map/hh/12/2131/1530.png   small tiles, like those of OpenStreetMap: what the web page and the app load
+    map/hh/12/2131/1530.png   small tiles, like those of OpenStreetMap: what the web page and the app load.
+                              The deepest zoom has every detail of the SLC
     map/mask/...              where the relief hides the ground: layover in orange, shadow in blue
     map/flat/...              the same image placed as if there was no relief, to see the difference
     map/index.html            a page with the image over a map
@@ -17,8 +18,10 @@ from pathlib import Path
 
 import numpy as np
 
-from .mapping import EARTH_M, LAYOVER, SHADOW, TILE, Geocoded, MapGrid
+from .mapping import EARTH_M, LAYOVER, SHADOW, TILE, Geocoded, MapGrid, detail_zoom, read_detail
+from .slc import SLC
 
+FORMAT = 2                            # 2: tiles down to the detail of the SLC. The app makes older maps again
 MASK_COLOURS = {LAYOVER: (232, 116, 59, 170), SHADOW: (42, 111, 219, 190)}
 
 
@@ -76,7 +79,31 @@ def write_tiles(x: np.ndarray, grid: MapGrid, folder: Path, draw) -> tuple[int, 
             x, grid = _coarser(x, grid)
 
 
-def write_image(g: Geocoded, folder: Path, levels=None) -> dict:
+def write_detail(g: Geocoded, slc, folder: Path, draw) -> int:
+    """The zooms finer than `g`, down to the pixels of the SLC. One tile of `g` at a time: the image at full
+    resolution is never in memory. Returns the last zoom."""
+    last = detail_zoom(g, slc)
+    todo = [(i, j) for i in range(g.grid.nty) for j in range(g.grid.ntx)
+            if g.inside[i * TILE:(i + 1) * TILE, j * TILE:(j + 1) * TILE].any()]
+    with ThreadPoolExecutor() as pool:
+        for zoom in range(g.grid.zoom + 1, last + 1):
+            f = 2 ** (zoom - g.grid.zoom)
+            n = TILE // f                                      # a small tile = n x n pixels of g
+
+            def one(ij, zoom=zoom, f=f, n=n):
+                for i in range(ij[0] * f, (ij[0] + 1) * f):
+                    for j in range(ij[1] * f, (ij[1] + 1) * f):
+                        block = read_detail(g, slc, zoom, slice(i * n, (i + 1) * n), slice(j * n, (j + 1) * n))
+                        if np.isfinite(block).any():
+                            p = folder / str(zoom) / str(g.grid.tx * f + j) / f"{g.grid.ty * f + i}.png"
+                            p.parent.mkdir(parents=True, exist_ok=True)
+                            draw(block).save(p, compress_level=4)
+            list(pool.map(one, todo))
+    return last
+
+
+def write_image(g: Geocoded, folder: Path, levels=None, slc=None) -> dict:
+    """`slc`: also write the finer zooms, read in it."""
     from PIL import Image
     levels = levels or grey_range(g.power)
 
@@ -85,6 +112,8 @@ def write_image(g: Geocoded, folder: Path, levels=None) -> dict:
         im.info["transparency"] = 0
         return im
     z0, z1 = write_tiles(g.power, g.grid, folder, draw)
+    if slc is not None:
+        z1 = write_detail(g, slc, folder, draw)
     return {"zmin": z0, "zmax": z1}
 
 
@@ -123,8 +152,10 @@ def write_geotiff(g: Geocoded, path: Path) -> Path:
     return path
 
 
-def write_map(folder, images: dict[str, Geocoded], flat: Geocoded | None = None, title: str = "", tif: bool = True) -> Path:
-    """Everything in `folder` (emptied first). `images`: {"hh": Geocoded, ...}. Returns the page."""
+def write_map(folder, images: dict[str, Geocoded], flat: Geocoded | None = None, title: str = "", tif: bool = True,
+              slcs: dict | None = None) -> Path:
+    """Everything in `folder` (emptied first). `images`: {"hh": Geocoded, ...}. `slcs`: the images they come from
+    (or their files), to zoom in at full resolution. Returns the page."""
     folder = Path(folder)
     if folder.exists():
         shutil.rmtree(folder)
@@ -133,8 +164,12 @@ def write_map(folder, images: dict[str, Geocoded], flat: Geocoded | None = None,
     levels = {}
     for key, g in images.items():
         levels[key] = grey_range(g.power)
+        slc = (slcs or {}).get(key)
+        if slc is not None and not isinstance(slc, SLC):
+            slc = SLC.load(slc)                                # one at a time in memory
         layers.append({"id": key, "kind": "image", "label": key.replace("_", " ").upper(), "bounds": g.grid.bounds,
-                       **write_image(g, folder / key, levels[key])})
+                       **write_image(g, folder / key, levels[key], slc)})
+        del slc
         if tif:
             write_geotiff(g, folder / f"{key}.tif")
     if flat is not None:
@@ -153,8 +188,9 @@ def write_map(folder, images: dict[str, Geocoded], flat: Geocoded | None = None,
                 f" ({key.replace('_', ' ').upper()})" if len(seen) > 1 else ""), "bounds": g.grid.bounds, **zooms})
     m = first.meta
     info = {"title": title or m.get("product", ""), "product": m.get("product", ""), "date": str(m.get("start_time") or "")[:16],
-            "layers": layers, "aoi": (m.get("aoi") or {}).get("ring"),
-            "pixel_m": round(first.grid.ground_step((first.grid.bounds[1] + first.grid.bounds[3]) / 2), 1)}
+            "format": FORMAT, "layers": layers, "aoi": (m.get("aoi") or {}).get("ring"),
+            "pixel_m": round(first.grid.ground_step((first.grid.bounds[1] + first.grid.bounds[3]) / 2)
+                             / 2 ** (layers[0]["zmax"] - first.grid.zoom), 1)}
     (folder / "map.json").write_text(json.dumps(info), encoding="utf-8")
     page = folder / "index.html"
     html = (Path(__file__).with_name("app") / "static" / "map.html").read_text(encoding="utf-8")

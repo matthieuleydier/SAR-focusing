@@ -389,7 +389,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("map", cmd_map, "put a focused image on the map: north up, over OpenStreetMap or a satellite picture")
     p.add_argument("product", nargs="?", help="path, name or search number (default: the last one focused)")
     p.add_argument("--pols", help="comma separated, e.g. hh,hv (default: all the focused ones)")
-    p.add_argument("--zoom", type=int, help="zoom of the web map, one more = pixels twice smaller (default: like the image)")
+    p.add_argument("--zoom", type=int, help="zoom of the web map, one more = pixels twice smaller (default: down to the detail of the radar)")
     p.add_argument("--height", type=float, help="same height everywhere, in m above the sea (default: terrain downloaded)")
     p.add_argument("--open", action="store_true", help="open the map in the browser")
     p.add_argument("--demo", action="store_true", help="try it on a simulated image of a real island")
