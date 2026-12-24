@@ -1,0 +1,126 @@
+# AGENTS.md
+
+Context for any AI assistant (or person) starting to work on this repository.
+The [README](README.md) says how to *use* sarfocus; this file says why it is the way it is, how to
+change it, and what is proven or not. State of the project: **2026-12-24** (after PR #16).
+
+## The goal
+
+The owner, Matthieu, is learning Synthetic Aperture Radar by writing a focusing processor from scratch:
+Sentinel-1 **Level-0 raw data → SLC image → amplitude and phase**, then what can be done with it.
+
+Understanding comes before performance:
+
+- **Pedagogic and very visual.** Show every step of the processing in a smart way: a new step comes with
+  a figure that answers one question ("where does this pixel go?"), not only with a result.
+- **Explain the physics in the docstring** of the module: what goes wrong without this step, the formula, the units,
+  orders of magnitude ("1000 m of relief = 350 pixels").
+- **Write the algorithm ourselves.** Don't replace a step with a ready-made SAR library (SNAP, ISCE...). Independent tools
+  are welcome as a *check*, like `sentinel1decoder` for the decoder and ESA's SLC for the focusing.
+- **Be honest about what is simplified, guessed or unverified**, in the code and in the README.
+
+Matthieu mostly writes in French: answer in French. Code, docstrings, figures, README and pull requests are in English.
+
+## Commands
+
+```bash
+uv sync --extra fast                       # environment; `fast` = numba, needed by the end-to-end tests
+uv run sarfocus demo --mode sm             # whole chain on a synthetic product (also iw, ew, wv)
+uv run sarfocus map --demo                 # geocoding on a simulated island (downloads terrain tiles)
+uv run sarfocus compare --demo             # comparison with ESA, on a synthetic pair
+uv run sarfocus <command> --help
+
+uv run pytest tests/test_stripmap.py       # one file: do this while working
+uv run pytest                              # everything: about 4-5 minutes on 4 cores
+```
+
+- Four test files take 45 s or more each (`test_modes`, `test_aoi_focus`, `test_validate`, `test_mapping`); the other nine take
+  under 20 s each. Several files can run at the same time in separate processes.
+- `test_level0_crosscheck.py` is skipped unless you add its group: `uv sync --extra fast --group crosscheck`.
+- There is no CI and no linter configured: running the tests before a pull request is up to you.
+
+## Where things are
+
+The README has the [full layout](README.md#layout). To find your way:
+
+- `pipeline.py` is the backbone: `decode_product`, `focus_product`, `map_product`. The command line (`cli.py`), the web page
+  (`app/`) and the examples all call it, so put the logic there or below, never in the interface.
+- There are **two Range-Doppler Algorithms, on purpose**. `focus.py`, `simulate.py`, `range_compression.py`, `rcmc.py`,
+  `azimuth_compression.py` are the short textbook version on simulated points. `stripmap/` is the one for real data
+  (squint, varying velocity, big matrices). Don't merge them.
+- IW and EW go through `tops/`, WV through `wave.py`; `focus_product` chooses from the packet headers.
+- Computation and figures are separate: `*viz.py` files only draw.
+- `features/` is empty: it is the place for interferograms, coherence and segmentation, built on `SLC` objects.
+
+## Decisions already made
+
+| Decision | Why |
+|---|---|
+| Simulate first, then real data | The answer is known exactly, so an error is visible |
+| Stripmap (SM) before the other modes | One fixed beam: the simplest to focus |
+| Range-Doppler Algorithm | Each step has a clear picture |
+| `uv` only: `pyproject.toml` + committed `uv.lock` | Easy to maintain. Use `uv add`; no `requirements.txt`, no `pip install` instructions |
+| Few dependencies: numpy, scipy, matplotlib, pillow; numba optional | The code stays readable; a numba loop must also run without numba, only slower |
+| Network and web page with the standard library only | `sarfocus app` is a local server on 127.0.0.1, one HTML page and Leaflet |
+| Focus only the searched area + 5 %, at full resolution | Faster, and no pixel is averaged away. Averaging is for the figures only |
+| Range shift fixed with ESA's measured delay, not a fitted number | Don't tune a constant to make one product look right: find the physical cause |
+| Interferograms computed in radar geometry, then put on the map | `geocode_slc(slc, terrain).project(ifg)`; the map grid is the same for all dates |
+
+## Conventions that are easy to break
+
+- **Arrays**: `(n_azimuth, n_range)`, `complex64`. Rows = pulses (time), columns = slant range, near range first.
+- **Phase**: a target at range R0 keeps `exp(-j 4π R0 / λ)`, as in ESA's products. Interferograms depend on it. A constant
+  -π/4 from the azimuth FFT is left in; it cancels between two of our images.
+- **Doppler**: frequencies are unwrapped around the centroid, `[fdc - PRF/2, fdc + PRF/2)`. The ambiguity is assumed to be 0.
+- **Range**: `INTERNAL_DELAY_S` (`level0/constants.py`), the time spent inside the instrument (~65 m), is removed.
+  `DELTA_T_SUPPL` is another delay, and it stays.
+- **Azimuth time**: row times in an `SLC` are *packet* times. The true zero-Doppler time is
+  `packet time + τ/2 - rank × PRI` (~17 m along track). Only `mapping.py` applies it; `aoi_window` and `geolocation_grid` in
+  `geocode.py` don't. ESA dates its lines τ_mid/2 earlier than ours (~19 m): this is a convention, not an error.
+- **Heights**: terrain tiles are above the *geoid*, the orbit is relative to the *ellipsoid* (~50 m apart in France). Use
+  `catalog/geoid.py` when the position matters.
+- **Coordinates**: a point typed by the user is `lat,lon`; a box and everything inside the code is `lon, lat`.
+- **`SLC.meta` travels with the image** (`slc.py`): add what later steps need there, and keep older `.npz` files readable.
+- **Memory**: a Stripmap block is about 8000 x 25000 samples. Work in chunks and in single precision, as `stripmap/rda.py` does.
+- **Figures**: amplitude in grey dB, phase in the cyclic `twilight` map, titles that say what to look at. Names follow the step
+  (`l0_*`, `focus_*`, `map_*`, `compare_*`); `--no-plots` must keep working.
+
+## What is proven, and what is not
+
+| Part | Status |
+|---|---|
+| Stripmap focusing, HH | **Validated** on one real Sentinel-1C product (S1, 2026-12-19) against ESA's SLC: coherence 0.906 out of 0.913 possible, orbit within 1.6 m, azimuth within 0.2 m |
+| Range position | -2.34 m remains on that product, unexplained. ESA's "SWST bias" is a suspect, not verified. Don't fit it away |
+| HV and other Stripmap products | Not compared with ESA |
+| IW, EW, WV | Tested on simulated echoes only; no real result has been checked. `compare` handles Stripmap only |
+| Image on the map | Tested on simulated images. **Not confirmed on a real product yet**: look at the "position check" line in the log and at `map_5_check.png` |
+| Instrument delay | From ESA's annotations for S1A, S1B, S1C; a guess for S1D |
+
+Known simplifications: no secondary range compression, no antenna pattern or radiometric calibration, one velocity
+profile per block, no correction of the atmosphere (~5 m on the ground).
+
+After a change to the focusing, simulated tests are not enough: ask the owner to run `sarfocus compare` on the real product and compare
+with the numbers above.
+
+## Working on the repository
+
+- Work on a **new branch** from an up-to-date `main` and open a pull request. Don't commit to `main`.
+- Add a test with a **known answer** (a simulated target, a brute-force computation), not only "it runs". Tests never use the network.
+- Update the README when a command, an output or a limit changes, and this file when a decision, a convention or a status changes.
+- Never commit SAR products or results: `data/` and `outputs/` are git-ignored, and one product is 1 to 2 GB. Figures shown in the
+  README go in `docs/img/`.
+- Never write Copernicus credentials in a file of the repository, a command line or a log.
+- The real products are on the owner's computer. A cloud assistant may not reach Copernicus: use the demos, then give the exact command to run
+  and say which log line or figure to send back.
+- If `uv` complains about a "missing RECORD" or `No module named sarfocus`, the `.venv` is broken: see the README's
+  [troubleshooting](README.md#troubleshooting). If it keeps coming back, put the environment outside the repository
+  (`UV_PROJECT_ENVIRONMENT`); a folder synchronised by a cloud service is the suspected cause.
+
+## What comes next
+
+1. Confirm the image on the map with the real product.
+2. Amplitude: calibration, speckle reduction, HH/HV colours, changes between two dates.
+3. Interferograms: a simulated pair first, then a real Stripmap pair (same relative orbit). IW needs a much finer co-registration.
+4. Segmentation (water, city, vegetation) from amplitude and coherence.
+
+This order is a proposal, not a decision: ask before starting a new step. Validating IW against ESA is also open.

@@ -500,6 +500,9 @@ What to know:
 
 ## Layout
 
+To change the code (or to brief an AI assistant): [AGENTS.md](AGENTS.md) has the decisions, the conventions and
+what is validated or not. `CLAUDE.md` only points to it.
+
 ```
 src/sarfocus/
     cli.py           the `sarfocus` command
