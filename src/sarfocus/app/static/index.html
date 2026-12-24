@@ -225,8 +225,13 @@ const state = { ring: null, aoiName: null, products: [], layers: [], sel: null, 
 
 // ------------------------------------------------------------------ API
 async function api(path, body) {
-  const r = await fetch(path, body === undefined ? {} :
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  let r;
+  try {
+    r = await fetch(path, body === undefined ? {} :
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  } catch (e) {                                          // this is the local server, not the internet
+    throw Object.assign(new Error('The sarfocus app does not answer: is "uv run sarfocus app" still running in your terminal?'), { offline: true });
+  }
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
@@ -249,21 +254,22 @@ const map = L.map('map', { zoomControl: true }).setView([45, 5], 4);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
   { maxZoom: 18, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
 let aoiLayer = null, footLayer = L.featureGroup().addTo(map);
+map.createPane('aoi').style.zIndex = 450;              // your area stays above the footprints (400)
+map.getPane('aoi').style.pointerEvents = 'none';       // and lets the clicks through
 
 function setAOI(ring, name, fit = true) {
   state.ring = ring; state.aoiName = name;
   if (aoiLayer) map.removeLayer(aoiLayer);
   if (!ring) { aoiLayer = null; $('aoiinfo').textContent = 'No area yet: type a place, or draw a box on the map.'; return; }
   const latlngs = ring.map(([x, y]) => [y, x]);
-  if (ring.length === 1) {
-    const r = +$('radius').value || 0;
-    aoiLayer = r > 0 ? L.circle(latlngs[0], { radius: r * 1000, color: AOI_C, weight: 3, fillOpacity: .25 })
-                     : L.circleMarker(latlngs[0], { radius: 8, color: AOI_C, weight: 3, fillOpacity: .6 });
-  } else {
-    aoiLayer = L.polygon(latlngs, { color: AOI_C, weight: 3, fillOpacity: .25 });
-  }
-  aoiLayer.addTo(map);
-  if (fit) map.fitBounds(aoiLayer.getBounds ? aoiLayer.getBounds().pad(ring.length === 1 ? 6 : 0.6) : undefined);
+  const r = ring.length === 1 ? +$('radius').value || 0 : 0;
+  const shape = (style) => {
+    const o = { pane: 'aoi', interactive: false, ...style };
+    return ring.length > 1 ? L.polygon(latlngs, o) : r > 0 ? L.circle(latlngs[0], { radius: r * 1000, ...o })
+                           : L.circleMarker(latlngs[0], { radius: 8, ...o }); };
+  aoiLayer = L.featureGroup([shape({ color: '#fff', weight: 7, opacity: .9, fill: false }),       // white edge: readable on any colour
+                             shape({ color: AOI_C, weight: 3, fillOpacity: .12 })]).addTo(map);
+  if (fit) map.fitBounds(aoiLayer.getBounds().pad(ring.length === 1 ? 6 : 0.6), { maxZoom: 13 });
   const xs = ring.map(p => p[0]), ys = ring.map(p => p[1]);
   $('aoiinfo').innerHTML = `<b>${name}</b><br>lat ${Math.min(...ys).toFixed(3)} … ${Math.max(...ys).toFixed(3)}, ` +
     `lon ${Math.min(...xs).toFixed(3)} … ${Math.max(...xs).toFixed(3)}`;
@@ -370,7 +376,7 @@ function showResults(products) {
   if (!products.length) rows.innerHTML = '<tr><td colspan="10" class="hint">No acquisition.</td></tr>';
   products.forEach((p, i) => {
     const lay = p.footprint.length ? L.polygon(p.footprint.map(([x, y]) => [y, x]),
-      { color: colour(p), weight: 1, fillOpacity: .03 }).on('click', () => select(i)).addTo(footLayer) : null;
+      { color: colour(p), weight: 1, opacity: .6, fillOpacity: p.fill }).on('click', () => select(i)).addTo(footLayer) : null;
     if (lay) lay.bindTooltip(`#${i} ${p.date} ${pass(p)}`);
     state.layers.push(lay);
     const tr = document.createElement('tr');
@@ -418,7 +424,8 @@ function select(i) {
   state.sel = i; const p = state.products[i];
   document.querySelectorAll('#rows tr').forEach((r, j) => r.classList.toggle('sel', j === i));
   document.querySelectorAll('#timeline circle').forEach((c, j) => c.setAttribute('stroke-width', j === i ? 2.5 : .5));
-  state.layers.forEach((l, j) => l && l.setStyle({ weight: j === i ? 4 : 1, fillOpacity: j === i ? .2 : .03 }));
+  state.layers.forEach((l, j) => l && l.setStyle(j === i ? { weight: 4, opacity: 1, fillOpacity: .15 }
+    : { weight: 1, opacity: .3, fillOpacity: 0 }));       // the others step back
   if (state.layers[i]) state.layers[i].bringToFront();
   document.querySelectorAll('#rows tr')[i]?.scrollIntoView({ block: 'nearest' });
   $('card').style.display = '';
@@ -488,7 +495,8 @@ async function ensureLogin() {
 async function follow(job, onDone) {
   $('job').style.display = '';
   const tick = async () => {
-    let j; try { j = await api('/api/jobs/' + job.id); } catch (e) { $('job-msg').textContent = e.message; return; }
+    let j; try { j = await api('/api/jobs/' + job.id); } catch (e) {
+      $('job-msg').textContent = e.message; if (e.offline) setTimeout(tick, 3000); return; }
     $('job-msg').innerHTML = `<b>${j.kind}</b> ${j.state === 'error' ? '<span class="err">' + j.message + '</span>' : j.message}` +
       ` <span class="hint">(${j.elapsed} s)</span>`;
     const bar = $('job-bar'); bar.classList.toggle('indet', j.state === 'running' && j.progress == null);
@@ -506,8 +514,8 @@ async function startDownload(indexes) {
     const job = await api('/api/download', { indexes });
     follow(job, async (j) => {
       state.busy.download = false;
+      await refreshFlags();                              // redraws the card: before the message, or it is erased
       if (j.state === 'error') cardError(j.message);
-      await refreshFlags();
       if (j.state === 'done') toast(indexes.length > 1 ? `${indexes.length} products downloaded.` : 'Downloaded: you can Focus it now.', 'ok');
     });
   } catch (e) { state.busy.download = false; updateBulk(); if (state.sel != null) select(state.sel); cardError(e.message); }

@@ -69,6 +69,8 @@ A page with three columns: the controls, the map, the results.
    **Try it on a synthetic product** runs the whole chain in that mode without any download.
 4. **Search**: the footprints appear on the map, a timeline (one row per relative orbit, dot size =
    share of your area covered) and a table. Click a row, a dot or a footprint to select it.
+   Only one footprint per track is lightly filled, so the map and your area stay readable even
+   with hundreds of acquisitions; the selected one stands out and the others fade.
    Tick several rows (or the box in the header for all) and use **Download selected** /
    **Focus selected**: they run one after the other, in one job. **New search** clears the area,
    the results and the selection.
@@ -80,6 +82,10 @@ A page with three columns: the controls, the map, the results.
    Stripmap, sub-swaths and bursts in IW / EW, vignettes in WV. Under the buttons, a line says
    why Focus is not available (not downloaded yet, not a Level-0 product, a focusing already
    running), and errors pop up at the top of the page.
+
+If the connection drops, searches and downloads are tried again by themselves (a download waits up
+to about 80 seconds in all). If that is not enough, what was received is kept: press **Download**
+again and it asks Copernicus for the missing part only (if the server can't do that, it starts over).
 
 The page talks to a small server on your own computer only (127.0.0.1); it uses the same
 functions as the commands below, and the same `data/` and `outputs/` folders, so you can mix both.
@@ -404,6 +410,7 @@ What to know:
 ```
 src/sarfocus/
     cli.py           the `sarfocus` command
+    net.py           retries and clear messages when the network drops
     app/             `sarfocus app`: local web page (map, dates, results, download, focus)
     catalog/         where + when: AOI parsing, Copernicus search and download, maps / timeline
     level0/          step 0: Level-0 packets -> raw echoes (+ manifest.safe: time, orbit, footprint)

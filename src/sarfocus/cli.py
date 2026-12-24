@@ -23,6 +23,7 @@ import sys
 import webbrowser
 from pathlib import Path
 
+from .net import NetworkError
 from .workspace import Workspace
 
 log = logging.getLogger("sarfocus")
@@ -105,7 +106,7 @@ def cmd_download(a, ws: Workspace):
     log.info(f"{len(todo)} product(s), {need:.1f} GB zipped (about twice that once unzipped); {free:.0f} GB free")
     if need * (1 if a.no_unzip else 2) > free:
         raise SystemExit("not enough disk space")
-    token = cdse.access_token(*cdse.credentials()) if any(
+    token = cdse.TokenSource(*cdse.credentials()) if any(
         not (ws.data / (p.name.removesuffix(".SAFE") + ".SAFE")).exists() for p in todo) else None
     for p in todo:
         log.info(f"↓ {p.name}")
@@ -321,7 +322,10 @@ def main(argv=None) -> int:
             log.error(f"error: {e.code}")
             return 1
         raise
-    except OSError as e:          # network: no internet, proxy, DNS...
+    except NetworkError as e:     # its message already says what to do
+        log.error(f"error: {e}")
+        return 1
+    except OSError as e:
         log.error(f"error: {e} (no internet access? a proxy?)")
         return 1
     except KeyboardInterrupt:

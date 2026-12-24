@@ -12,7 +12,7 @@ Long jobs (download, focus) run in a background thread; the page polls their pro
     GET  /api/state             workspace, downloaded products, last search, credentials known?
     GET  /api/geocode?q=...     place name -> up to 5 matching areas (OpenStreetMap)
     POST /api/search            {ring, start, end, mode, level, orbit, relorbit, platform, pol, min_coverage}
-    POST /api/login             {user, password, totp}: a CDSE token, kept in memory only
+    POST /api/login             {user, password, totp}: CDSE account, kept in memory only
     POST /api/reset             forget the last search
     POST /api/download          {index} or {indexes: [...]}  -> {job}  (one after the other)
     POST /api/focus             {index | indexes | product, pols, count, swaths, bursts, plots,
@@ -38,8 +38,9 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from ..catalog import AOI, cdse, load_results, parse_aoi, save_results
+from ..catalog import AOI, cdse, fill_opacities, load_results, parse_aoi, save_results
 from ..modes import MODES, describe_modes
+from ..net import QUICK, NetworkError
 from ..workspace import Workspace
 
 log = logging.getLogger("sarfocus")
@@ -83,7 +84,7 @@ class App:
     def __init__(self, ws: Workspace):
         self.ws = ws
         self.jobs: dict[str, Job] = {}
-        self.token: tuple[str, float] | None = None          # (token, time obtained)
+        self.account: cdse.TokenSource | None = None         # in memory only
         self.lock = threading.Lock()
         self.joblog = _JobLog()
         lg = logging.getLogger("sarfocus")
@@ -98,12 +99,12 @@ class App:
         return load_results(self.ws.search_file)
 
     def product_rows(self, products):
-        rows = []
+        rows, fill = [], fill_opacities(products)
         for i, p in enumerate(products):
             safe = self.ws.safe_for(p.name)
             d = p.to_dict()
             d.update(index=i, date=f"{p.start_dt:%Y-%m-%d %H:%M}", platform=p.platform, beam=p.beam,
-                     mode=p.mode, product_type=p.product_type, polarisation=p.polarisation, focusable=p.focusable,
+                     mode=p.mode, product_type=p.product_type, polarisation=p.polarisation, focusable=p.focusable, fill=fill[i],
                      downloaded=safe is not None, safe=str(safe) if safe else None,
                      slcs=self.slcs_of(safe.name) if safe else [])
             rows.append(d)
@@ -113,18 +114,15 @@ class App:
         d = self.ws.outputs / safe_name.removesuffix(".SAFE")
         return sorted(f.name for f in d.glob("slc_*.npz")) if d.exists() else []
 
-    def get_token(self):
-        if self.token and time.time() - self.token[1] < 8 * 60:      # CDSE tokens last ~10 min
-            return self.token[0]
-        tok = cdse.access_token(*cdse.credentials(interactive=False))
-        self.token = (tok, time.time())
-        return tok
+    def get_account(self) -> cdse.TokenSource:
+        """The account typed in the page, else the one of the environment or ~/.netrc."""
+        if self.account is None or not self.account.usable:
+            self.account = cdse.TokenSource(*cdse.credentials(interactive=False))
+        return self.account
 
     def credentials_known(self) -> bool:
-        if self.token:
-            return True
         try:
-            cdse.credentials(interactive=False)
+            self.get_account()
             return True
         except RuntimeError:
             return False
@@ -143,6 +141,9 @@ class App:
                 job.result = fn(job) or {}
                 job.state, job.progress = "done", 1.0
                 job.message = "done"
+            except NetworkError as e:                  # its message already says what to do
+                job.lines.append(str(e))
+                job.state, job.message = "error", str(e)
             except Exception as e:  # noqa: BLE001  (shown in the page)
                 job.state, job.message = "error", f"{type(e).__name__}: {e}"
                 job.lines += traceback.format_exc().splitlines()[-8:]
@@ -207,8 +208,9 @@ class App:
                 "products": self.product_rows(products)}
 
     def api_login(self, b):
-        tok = cdse.access_token(b["user"].strip(), b["password"], b.get("totp") or None)
-        self.token = (tok, time.time())
+        account = cdse.TokenSource(b["user"].strip(), b["password"], b.get("totp") or None)
+        account(waits=QUICK)                       # log in now: a wrong password is said at once
+        self.account = account
         return {"ok": True}
 
     def _indexes(self, b, products):
@@ -229,7 +231,7 @@ class App:
         free = cdse.disk_free_gb(self.ws.data)
         if need > free:
             raise RuntimeError(f"not enough disk space: {need:.1f} GB needed (zip + unzipped), {free:.0f} GB free")
-        token = self.get_token() if todo else None
+        account = self.get_account() if todo else None         # no account: said at once
         n = len(todo)
 
         def run(job):
@@ -237,16 +239,20 @@ class App:
             for k, (i, p) in enumerate(todo):
                 head = f"[{k + 1}/{n}] #{i} " if n > 1 else ""
 
-                def progress(done, total, t0, k=k, head=head):
+                def waiting(message, head=head):
+                    job.message = head + message
+
+                def progress(done, total, t0, start, k=k, head=head):
                     if done < 0:
                         job.progress, job.message = (k + 0.99) / n, f"{head}unzipping..."
                         return
-                    rate = done / max(time.time() - t0, 1e-3) / 1e6
+                    rate = (done - start) / max(time.time() - t0, 1e-3) / 1e6
                     frac = done / total if total else 0
                     job.progress = (k + frac) / n if total else None
                     job.message = f"{head}{done / 1e9:.2f} / {total / 1e9:.2f} GB, {rate:.1f} MB/s"
                 log.info(f"{head}downloading {p.name}")
-                path = cdse.download(p, self.ws.data, token=self.get_token(), progress=progress)
+                path = cdse.download(p, self.ws.data, progress=progress, on_wait=waiting,
+                                     token=lambda waiting=waiting: account(on_wait=waiting))
                 log.info(f"{head}-> {path}")
                 done_list.append({"index": i, "safe": str(path), "name": path.name})
             return {"downloaded": done_list}
@@ -392,7 +398,9 @@ def make_handler(app: App, port: int):
 
         def _error(self, e: Exception):
             code = 404 if isinstance(e, (LookupError, FileNotFoundError)) else 400
-            if isinstance(e, OSError) and not isinstance(e, FileNotFoundError):
+            if isinstance(e, NetworkError):
+                code, msg = 503, str(e)
+            elif isinstance(e, OSError) and not isinstance(e, FileNotFoundError):
                 msg = f"{e} (no internet access? a proxy?)"
             else:
                 msg = str(e)

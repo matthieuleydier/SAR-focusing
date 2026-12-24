@@ -23,6 +23,8 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..net import NetworkError, with_retries
+
 EARTH_RADIUS_KM = 6371.0
 NOMINATIM = "https://nominatim.openstreetmap.org/search"
 PHOTON = "https://photon.komoot.io/api/"
@@ -135,8 +137,10 @@ class AOI:
 
 def _get(url: str, timeout: float):
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept-Language": "en"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.load(r)
+    def get():
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.load(r)
+    return with_retries(get, urllib.parse.urlsplit(url).netloc, waits=(1,))      # there are two services to try
 
 
 def _box_or_point(label, west, south, east, north, lat, lon) -> AOI:
@@ -176,6 +180,8 @@ def geocode(query: str, limit: int = 5, timeout: float = 20) -> list[AOI]:
             return out
     except (OSError, ValueError, KeyError) as e:
         errors.append(f"Photon: {e}")
+        if isinstance(e, NetworkError):                     # not "place not found": we could not ask
+            raise
     raise ValueError(f"place not found: {query!r}" + (f" ({'; '.join(errors)})" if errors else ""))
 
 

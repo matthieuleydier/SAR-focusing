@@ -6,7 +6,7 @@
 """
 
 from .aoi import AOI, coverage, parse_aoi
-from .cdse import Product, download, get_product, load_results, save_results, search
+from .cdse import Product, download, fill_opacities, get_product, load_results, save_results, search
 
-__all__ = ["AOI", "Product", "coverage", "download", "get_product", "load_results", "parse_aoi",
+__all__ = ["AOI", "Product", "coverage", "download", "fill_opacities", "get_product", "load_results", "parse_aoi",
            "save_results", "search"]

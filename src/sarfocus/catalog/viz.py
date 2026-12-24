@@ -18,6 +18,8 @@ import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 import numpy as np
 
+from .cdse import fill_opacities
+
 ASC, DESC, UNKNOWN = "#2a6fdb", "#e8743b", "0.55"
 AOI_COLOUR = "#c0392b"
 
@@ -68,12 +70,12 @@ def plot_timeline(products, aoi=None, title=None):
 
 def plot_footprints(products, aoi=None, title=None, max_labels=40):
     fig, ax = plt.subplots(figsize=(8, 8), constrained_layout=True)
-    for i, p in enumerate(products):
+    for i, (p, fill) in enumerate(zip(products, fill_opacities(products))):
         if not p.footprint:
             continue
         x, y = np.array(p.footprint).T
         ax.plot(x, y, color=_colour(p), lw=1, alpha=0.7)
-        ax.fill(x, y, color=_colour(p), alpha=0.04)
+        ax.fill(x, y, color=_colour(p), alpha=fill, lw=0)
         if i < max_labels:
             ax.text(x.mean(), y.mean(), str(i), fontsize=7, color=_colour(p), ha="center", va="center")
     if aoi is not None:
@@ -120,14 +122,14 @@ L.tileLayer('https://{{s}}.tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png',
 const layers = [];
 const rows = document.getElementById('rows');
 function pick(i) {{
-  layers.forEach((l, j) => l && l.setStyle({{weight: j === i ? 4 : 1, fillOpacity: j === i ? 0.25 : 0.04}}));
+  layers.forEach((l, j) => l && l.setStyle({{weight: j === i ? 4 : 1, fillOpacity: j === i ? 0.15 : P[j].fill}}));
   document.querySelectorAll('#rows tr').forEach((r, j) => r.classList.toggle('sel', j === i));
   if (layers[i]) {{ layers[i].bringToFront(); layers[i].openPopup(); }}
 }}
 P.forEach((p, i) => {{
   const c = p.dir === 'ASCENDING' ? '{asc}' : (p.dir === 'DESCENDING' ? '{desc}' : '#888');
   if (p.ring.length) {{
-    const l = L.polygon(p.ring.map(([x, y]) => [y, x]), {{color: c, weight: 1, fillOpacity: 0.04}})
+    const l = L.polygon(p.ring.map(([x, y]) => [y, x]), {{color: c, weight: 1, opacity: 0.6, fillOpacity: p.fill}})
       .bindPopup(`<b>#${{i}}</b> ${{p.date}}<br>${{p.name}}<br>${{p.dir || ''}} rel. orbit ${{p.rel ?? '?'}}<br>` +
                  `AOI covered: ${{p.cov}}<br><code>sarfocus download ${{i}}</code>`)
       .on('click', () => pick(i)).addTo(map);
@@ -155,8 +157,8 @@ if (bounds) map.fitBounds(bounds.pad(0.1)); else map.setView([45, 5], 4);
 def write_map_html(products, aoi, path, title=None) -> Path:
     """Interactive Leaflet map. Needs internet in the browser (OpenStreetMap tiles, Leaflet from unpkg)."""
     rows = [{"name": p.name, "date": f"{p.start_dt:%Y-%m-%d %H:%M}", "sat": p.platform, "beam": p.beam,
-             "dir": p.orbit_direction, "rel": p.relative_orbit, "ring": [list(q) for q in p.footprint],
-             "cov": "?" if p.coverage is None else f"{100 * p.coverage:.0f}%"} for p in products]
+             "dir": p.orbit_direction, "rel": p.relative_orbit, "ring": [list(q) for q in p.footprint], "fill": fill,
+             "cov": "?" if p.coverage is None else f"{100 * p.coverage:.0f}%"} for p, fill in zip(products, fill_opacities(products))]
     title = title or f"Sentinel-1 over {aoi.name if aoi else 'the area'}: {len(products)} acquisitions"
     page = _HTML.format(title=html.escape(title), products=json.dumps(rows),
                         aoi=json.dumps(aoi.to_geojson() if aoi else None),

@@ -30,7 +30,9 @@ How the catalogue (OData API) is queried
 from __future__ import annotations
 
 import getpass
+import http.client
 import json
+import logging
 import netrc
 import os
 import shutil
@@ -44,6 +46,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from ..net import PATIENT, SERVER_BUSY, NetworkError, explain, is_temporary, pause, with_retries
 from .aoi import AOI, coverage
 
 CATALOGUE = "https://catalogue.dataspace.copernicus.eu/odata/v1/Products"
@@ -54,6 +57,7 @@ USER_AGENT = "sarfocus (educational SAR processor)"
 
 LEVELS = {"raw": "_RAW__0", "slc": "_SLC__1", "grd": "_GRD", "ocn": "_OCN__2"}
 MODES = {"sm": [f"_S{i}_" for i in range(1, 7)], "iw": ["_IW_"], "ew": ["_EW_"], "wv": ["_WV_"]}
+log = logging.getLogger("sarfocus")
 PAGE = 1000          # largest $top the catalogue accepts
 
 
@@ -151,6 +155,22 @@ class Product:
         return p
 
 
+def fill_opacities(products: list[Product], total: float = 0.12) -> list[float]:
+    """How much to fill each footprint on a map so that the ground stays visible.
+
+    Transparent layers add up: 200 footprints at 3 % hide 1 - 0.97^200 = 99.8 % of the map.
+    The acquisitions of one track (relative orbit + pass) see the same ground, so one footprint
+    per track is enough to show it: the best placed is filled, the others keep only their outline.
+    All the fills together stay under `total`."""
+    best: dict = {}
+    for i, p in enumerate(products):
+        k = (p.relative_orbit, p.orbit_direction)
+        if p.footprint and (k not in best or (p.coverage or 0) > (products[best[k]].coverage or 0)):
+            best[k] = i
+    each = round(min(0.06, total / max(len(best), 1)), 4)
+    return [each if best.get((p.relative_orbit, p.orbit_direction)) == i else 0.0 for i, p in enumerate(products)]
+
+
 def footprint_ring(v: dict) -> list:
     """Outer ring of the product footprint, from GeoFootprint (GeoJSON) or Footprint (WKT)."""
     g = v.get("GeoFootprint")
@@ -222,11 +242,18 @@ def build_filter(aoi: AOI | None, start: datetime, end: datetime, level: str | N
     return " and ".join(f)
 
 
+def _host(url: str) -> str:
+    return urllib.parse.urlsplit(url).netloc
+
+
 def _get_json(url: str, timeout: float = 60) -> dict:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
-    try:
+
+    def get():
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.load(r)
+    try:
+        return with_retries(get, _host(url))
     except urllib.error.HTTPError as e:
         body = e.read().decode(errors="replace")[:500]
         raise RuntimeError(f"catalogue answered HTTP {e.code}: {body}") from None
@@ -306,15 +333,19 @@ def credentials(interactive: bool = True) -> tuple[str, str, str | None]:
     return user, pw, os.environ.get("CDSE_TOTP")
 
 
-def access_token(user: str, password: str, totp: str | None = None) -> str:
+def access_token(user: str, password: str, totp: str | None = None, **retry) -> str:
+    """Log in: a token, valid about 10 minutes. `retry`: waits, on_wait of net.with_retries."""
     form = {"client_id": "cdse-public", "grant_type": "password", "username": user, "password": password}
     if totp:
         form["totp"] = totp
     req = urllib.request.Request(TOKEN_URL, data=urllib.parse.urlencode(form).encode(),
                                  headers={"User-Agent": USER_AGENT})
-    try:
+
+    def post():
         with urllib.request.urlopen(req, timeout=60) as r:
-            tok = json.load(r).get("access_token")
+            return json.load(r).get("access_token")
+    try:
+        tok = with_retries(post, _host(TOKEN_URL), **retry)
     except urllib.error.HTTPError as e:
         try:
             msg = json.loads(e.read()).get("error_description", "")
@@ -332,24 +363,51 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _open_authorised(url: str, token: str, max_hops: int = 5):
+def _open_authorised(url: str, token: str, first_byte: int = 0, max_hops: int = 5):
     """GET with the bearer token, following redirects by hand so the token is
-    sent on every hop (the download service redirects to another host)."""
+    sent on every hop (the download service redirects to another host).
+    first_byte > 0 asks for the rest of the file only (the server may ignore it)."""
+    headers = {"Authorization": f"Bearer {token}", "User-Agent": USER_AGENT}
+    if first_byte:
+        headers["Range"] = f"bytes={first_byte}-"
     opener = urllib.request.build_opener(_NoRedirect)
     for _ in range(max_hops):
-        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "User-Agent": USER_AGENT})
+        req = urllib.request.Request(url, headers=headers)
         try:
             return opener.open(req, timeout=120)
         except urllib.error.HTTPError as e:
             if e.code in (301, 302, 303, 307, 308) and e.headers.get("Location"):
                 url = urllib.parse.urljoin(url, e.headers["Location"])
                 continue
+            if e.code in SERVER_BUSY or (e.code == 416 and first_byte):
+                raise                              # 416: the server can't continue our partial file
             raise RuntimeError(f"download failed: HTTP {e.code} {e.read()[:300]!r}") from None
     raise RuntimeError("too many redirects")
 
 
-def _progress(done: int, total: int, t0: float):
-    rate = done / max(time.time() - t0, 1e-3) / 1e6
+class TokenSource:
+    """source() -> a valid token: logs in again when the last one is too old."""
+    LIFETIME = 8 * 60                              # CDSE tokens last ~10 min
+
+    def __init__(self, user: str, password: str, totp: str | None = None):
+        self.login = (user, password, totp)
+        self.token, self.time = None, 0.0
+
+    def __call__(self, waits=PATIENT, on_wait=None) -> str:
+        if self.token is None or time.time() - self.time > self.LIFETIME:
+            if self.token is not None and self.login[2]:
+                raise RuntimeError("the session expired, and a two-factor code works only once: log in again")
+            self.token, self.time = access_token(*self.login, waits=waits, on_wait=on_wait), time.time()
+        return self.token
+
+    @property
+    def usable(self) -> bool:
+        """False when only a new two-factor code can help."""
+        return not (self.login[2] and self.token and time.time() - self.time > self.LIFETIME)
+
+
+def _progress(done: int, total: int, t0: float, start: int = 0):
+    rate = (done - start) / max(time.time() - t0, 1e-3) / 1e6
     if total:
         frac = done / total
         bar = "#" * int(30 * frac)
@@ -360,10 +418,63 @@ def _progress(done: int, total: int, t0: float):
         print(f"\r  {done / 1e9:5.2f} GB  {rate:5.1f} MB/s", end="", flush=True)
 
 
+def _fetch(url: str, part: Path, get_token, progress, on_wait=None, waits=PATIENT):
+    """Download url into the file `part`. When the connection is cut: wait, then ask for the
+    missing bytes only. `part` stays on disk after a failure, so the next call continues it."""
+    host, failures, best = _host(url), 0, 0
+    while True:
+        have = start = part.stat().st_size if part.exists() else 0
+        best = max(best, have)
+        try:
+            with _open_authorised(url, get_token(), have) as r:
+                size = int(r.headers.get("Content-Length") or 0)
+                # 206 = the rest of the file, from the byte we asked for. Otherwise: the whole file again
+                resumed = have > 0 and getattr(r, "status", 200) == 206 and \
+                    (r.headers.get("Content-Range") or "").startswith(f"bytes {have}-")
+                if resumed:
+                    log.info(f"  continuing after the first {have / 1e9:.2f} GB")
+                else:
+                    have = start = 0
+                total, t0 = have + size if size else 0, time.time()
+                with open(part, "ab" if resumed else "wb") as f:
+                    while chunk := r.read(1 << 20):
+                        f.write(chunk)
+                        have += len(chunk)
+                        progress(have, total, t0, start)
+            if total and have < total:             # read() just stops when the server hangs up
+                raise ConnectionError(f"received {have / 1e9:.2f} of {total / 1e9:.2f} GB")
+            return
+        except urllib.error.HTTPError as e:
+            if e.code == 416:
+                part.unlink()                      # start again from zero
+                continue
+            error = e
+        except NetworkError:                       # the login already did its own retries
+            raise
+        except (OSError, http.client.HTTPException) as e:
+            if not is_temporary(e):                # e.g. disk full
+                raise
+            error = e
+        if have > best:                            # further than ever: not the same failure again
+            failures = 0
+        if failures == len(waits):
+            kept = part.stat().st_size / 1e9 if part.exists() else 0
+            raise NetworkError(explain(error, host) + (
+                f" The {kept:.2f} GB already received are kept: the next download continues from there."
+                if kept >= 0.01 else "")) from error
+        pause(error, host, failures, waits, on_wait)
+        failures += 1
+
+
 def download(product: Product | str, dest_dir="data", unzip: bool = True, keep_zip: bool = False,
-             token: str | None = None, progress=None) -> Path:
+             token=None, progress=None, on_wait=None) -> Path:
     """Download one product (zipped .SAFE) into dest_dir and unzip it. Returns the .SAFE path
-    (or the zip if unzip=False). Already downloaded products are not fetched again."""
+    (or the zip if unzip=False). Already downloaded products are not fetched again, and an
+    interrupted download continues where it stopped.
+
+    token: a token, or a function that returns a fresh one (they expire after 10 minutes).
+    progress(done, total, t0, start): bytes on disk, file size, and the time and byte where this
+    connection started. on_wait(message): called when the connection is lost, before trying again."""
     if isinstance(product, str):
         product = get_product(product)
     dest = Path(dest_dir)
@@ -377,23 +488,30 @@ def download(product: Product | str, dest_dir="data", unzip: bool = True, keep_z
     if not zpath.exists():
         if not product.online:
             print("  note: product is offline (long-term archive); the server may take a while to restore it")
-        token = token or access_token(*credentials())
+        if progress is None:
+            progress, on_wait = _progress, on_wait or (lambda message: print())    # leave the bar's line
+        if token is None:
+            token = TokenSource(*credentials())
         part = zpath.with_suffix(".zip.part")
-        t0 = time.time()
-        with _open_authorised(DOWNLOAD.format(id=product.id), token) as r, open(part, "wb") as f:
-            total, done = int(r.headers.get("Content-Length") or 0), 0
-            while chunk := r.read(1 << 20):
-                f.write(chunk)
-                done += len(chunk)
-                (progress or _progress)(done, total, t0)
+        _fetch(DOWNLOAD.format(id=product.id), part, token if callable(token) else lambda: token,
+               progress, on_wait)
         print()
         part.rename(zpath)
     if not unzip:
         return zpath
-    if progress:
-        progress(-1, 0, 0)                    # -1: unzipping
-    with zipfile.ZipFile(zpath) as z:
-        z.extractall(dest)
+    if progress not in (None, _progress):
+        progress(-1, 0, 0, 0)                 # -1: unzipping
+    new = []
+    try:
+        with zipfile.ZipFile(zpath) as z:
+            tops = {n.split("/")[0] for n in z.namelist()}
+            new = [dest / t for t in tops if not (dest / t).exists()]
+            z.extractall(dest)
+    except zipfile.BadZipFile as e:           # every file in a zip has a checksum
+        zpath.unlink()
+        for folder in new:                    # do not leave half a product behind
+            shutil.rmtree(folder, ignore_errors=True)
+        raise RuntimeError(f"the downloaded file is damaged ({e}). It was deleted: download it again.") from None
     if not keep_zip:
         zpath.unlink()
     if not safe.exists():                     # name inside the zip differs: find it
