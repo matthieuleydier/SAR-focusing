@@ -151,7 +151,7 @@ def test_the_delay_inside_the_instrument(pair, tmp_path):
     x, c = Level0File(dat), Level0File(tmp_path / dat.name.replace("s1x", "s1c"))
     assert x.internal_delay_s == pair[2].meta["internal_delay_s"] == 0
     d = INTERNAL_DELAY_S["S1C"] * C_LIGHT / 2
-    assert d == pytest.approx(62.22, abs=0.02)
+    assert d == pytest.approx(64.56, abs=0.02)
     assert np.allclose(x.headers["near_range_m"] - c.headers["near_range_m"], d)
 
     ref = EsaSLC.open(pair[1], "hh")
@@ -159,4 +159,7 @@ def test_the_delay_inside_the_instrument(pair, tmp_path):
     slc = SLC(pair[2].data, dict(pair[2].meta, r_first_m=pair[2].meta["r_first_m"] + d))
     r = compare_product(slc, ref)
     assert r["range_shift_m"] == pytest.approx(d, abs=0.05) and grades(r)["Position, range"] == "bad"
-    assert "explains +62.22 m" in r["notes"][0]
+    assert "explains +64.56 m" in r["notes"][0]
+    slc.meta["r_first_m"] -= 2.34                                   # what remained on the first real image
+    r = compare_product(slc, ref)
+    assert r["notes"][1].startswith("-2.3") and "SWST bias" in r["notes"][1]
