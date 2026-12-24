@@ -74,6 +74,11 @@
   #viewer:not(:empty) { margin-top: 10px; }
   #c-why { margin-top: 4px; } #c-why:empty, #c-msg:empty { display: none; }
   #c-msg { margin-top: 6px; padding: 6px 8px; border-radius: 5px; background: #fdecee; color: #b00020; }
+  #overlays { background: #fff; padding: 8px 10px; border-radius: 6px; box-shadow: 0 1px 6px #0005; max-width: 300px; font-size: 12px; }
+  #overlays label { font-weight: 400; margin: 2px 0; } #overlays input[type=range] { width: 100%; }
+  #overlays .date { font-weight: 600; margin-top: 6px; display: flex; gap: 6px; } #overlays .date button { padding: 0 6px; margin-left: auto; }
+  #map.has-radar .leaflet-aoi-pane path { fill-opacity: 0; }
+  .key { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin: 0 2px 0 6px; }
 </style>
 </head>
 <body>
@@ -174,6 +179,7 @@
     <div class="row" style="margin-top:8px">
       <button id="c-download">↓ Download</button>
       <button id="c-focus">▶ Focus</button>
+      <button id="c-map" style="display:none" title="show the focused image on the map, north up">▦ On the map</button>
     </div>
     <div class="hint" id="c-why"></div>
     <div id="c-msg"></div>
@@ -251,11 +257,70 @@ function cardError(msg) { $('c-msg').textContent = msg; toast(msg); }
 
 // ------------------------------------------------------------------ map + area
 const map = L.map('map', { zoomControl: true }).setView([45, 5], 4);
-L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-  { maxZoom: 18, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
+const base = {
+  Map: L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '&copy; OpenStreetMap contributors' }).addTo(map),
+  Satellite: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    { maxZoom: 18, attribution: 'Imagery &copy; Esri, Maxar, Earthstar Geographics' }) };
+L.control.layers(base, null, { position: 'bottomleft', collapsed: false }).addTo(map);
 let aoiLayer = null, footLayer = L.featureGroup().addTo(map);
 map.createPane('aoi').style.zIndex = 450;              // your area stays above the footprints (400)
 map.getPane('aoi').style.pointerEvents = 'none';       // and lets the clicks through
+
+// ------------------------------------------------------------------ the focused images, on the map
+// One entry per product; several dates can be shown together: they share the same grid.
+map.createPane('radar').style.zIndex = 420;            // above the footprints, under your area
+map.getPane('radar').style.pointerEvents = 'none';
+const overlays = new Map();
+const overlayBox = L.control({ position: 'topright' });
+overlayBox.onAdd = () => { const d = L.DomUtil.create('div'); d.id = 'overlays'; d.style.display = 'none';
+  L.DomEvent.disableClickPropagation(d); L.DomEvent.disableScrollPropagation(d); return d; };
+overlayBox.addTo(map);
+let overlayOpacity = 100;
+
+function dropOverlay(product) {
+  const o = overlays.get(product); if (!o) return;
+  o.layers.forEach(l => map.removeLayer(l.tiles)); overlays.delete(product); drawOverlays();
+}
+function showOverlay(m, fit = true) {
+  const before = overlays.get(m.product);
+  if (before && before.version === m.version) { if (fit) map.fitBounds(before.bounds); return; }
+  dropOverlay(m.product);
+  const box = ([w, s, e, n]) => L.latLngBounds([s, w], [n, e]), group = (d) => d.kind === 'image' ? d.id.split('_')[0] : d.id;
+  const first = group(m.layers[0]);
+  const layers = m.layers.map(d => ({ ...d, group: group(d), on: group(d) === first,
+    tiles: L.tileLayer(`${m.folder}/${d.id}/{z}/{x}/{y}.png?v=${m.version}`, { pane: 'radar', bounds: box(d.bounds),
+      minNativeZoom: d.zmin, maxNativeZoom: d.zmax, maxZoom: 18, zIndex: d.kind === 'mask' ? 20 : 10 }) }));
+  const bounds = box(m.layers[0].bounds); m.layers.forEach(d => bounds.extend(box(d.bounds)));
+  overlays.set(m.product, { layers, bounds, version: m.version, title: m.date.replace('T', ' ') || m.product });
+  drawOverlays(); if (fit) map.fitBounds(bounds);
+}
+function drawOverlays() {
+  $('map').classList.toggle('has-radar', overlays.size > 0);           // no red tint over the image
+  const d = $('overlays'); d.innerHTML = ''; d.style.display = overlays.size ? '' : 'none'; if (!overlays.size) return;
+  d.innerHTML = '<b>Radar images</b> <label>opacity <input type="range" min="0" max="100"></label>';
+  const slide = d.querySelector('input'), fade = () => { overlayOpacity = +slide.value;
+    overlays.forEach(o => o.layers.forEach(l => l.tiles.setOpacity(overlayOpacity / 100))); };
+  slide.value = overlayOpacity; slide.oninput = fade;
+  overlays.forEach((o, product) => {
+    const h = document.createElement('div'); h.className = 'date'; h.title = product;
+    const name = document.createElement('span'); name.textContent = o.title;
+    const x = document.createElement('button'); x.textContent = '×'; x.title = 'remove from the map'; x.onclick = () => dropOverlay(product);
+    h.append(name, x); d.append(h);
+    [...new Set(o.layers.map(l => l.group))].forEach(g => {
+      const mine = o.layers.filter(l => l.group === g), kind = mine[0].kind;
+      const lab = document.createElement('label'), c = document.createElement('input'); c.type = 'checkbox'; c.checked = mine[0].on;
+      lab.append(c, ' ' + (kind === 'image' ? g.toUpperCase() : mine[0].label));
+      if (kind === 'mask') lab.insertAdjacentHTML('beforeend', '<span class="key" style="background:#e8743b"></span>layover<span class="key" style="background:#2a6fdb"></span>shadow');
+      const apply = () => mine.forEach(l => { l.on = c.checked; if (l.on) l.tiles.addTo(map); else map.removeLayer(l.tiles); });
+      c.onchange = () => {
+        // a product shows one picture at a time: HH, or HV, or HH without the relief
+        if (c.checked && kind !== 'mask') o.layers.forEach(l => { if (l.kind !== 'mask' && l.group !== g) l.on = false; });
+        apply(); drawOverlays(); };
+      apply(); d.append(lab);
+    });
+  });
+  fade();
+}
 
 function setAOI(ring, name, fit = true) {
   state.ring = ring; state.aoiName = name;
@@ -289,7 +354,7 @@ $('clear-aoi').onclick = () => { setAOI(null); setDrawMode(null); };
 
 async function newSearch() {
   setAOI(null); setDrawMode(null); $('place').value = ''; $('place-hits').innerHTML = '';
-  showResults([]); $('rows').innerHTML = '<tr><td colspan="10" class="hint">Search to see results.</td></tr>';
+  [...overlays.keys()].forEach(dropOverlay); showResults([]); $('rows').innerHTML = '<tr><td colspan="10" class="hint">Search to see results.</td></tr>';
   $('job').style.display = 'none'; $('gallery').innerHTML = ''; status('');
   map.setView([45, 5], 4);
   try { await api('/api/reset', {}); } catch (e) { status(e.message, 'err'); }
@@ -441,6 +506,7 @@ function select(i) {
     : !p.downloaded ? 'Download it first, then Focus.'
     : state.busy.focus ? 'A focusing is running: wait for it to finish.'
     : `Downloaded: ${p.safe || 'in data/'}`;
+  $('c-map').style.display = p.slcs.length ? '' : 'none'; $('c-map').disabled = state.busy.focus;
   $('c-focus').title = p.focusable ? (p.downloaded ? '' : 'download it first') : 'sarfocus focuses Level-0 (RAW) products only';
   $('c-download').style.display = $('c-focus').style.display = $('focus-opts').style.display = $('area-opts').style.display = '';
   showOptions(p.mode);
@@ -477,6 +543,21 @@ function showFigures(r) {
 }
 
 async function loadFigures(name) { showFigures(await api('/api/figures?product=' + encodeURIComponent(name))); }
+
+$('c-map').onclick = async () => {
+  const i = state.sel, p = state.products[i]; $('c-msg').textContent = '';
+  try {
+    const r = await api('/api/figures?product=' + encodeURIComponent(p.name));
+    if (r.map) return showOverlay(r.map);
+    state.busy.focus = true; $('c-map').disabled = $('c-focus').disabled = true; updateBulk();      // focused before maps existed
+    follow(await api('/api/map', { index: i, height: $('height').value }), async (j) => {
+      state.busy.focus = false; await refreshFlags();
+      if (j.state === 'error') return cardError(j.message);
+      if (state.sel === i) showFigures(j.result);
+      if (j.result.map) showOverlay(j.result.map);
+    });
+  } catch (e) { state.busy.focus = false; updateBulk(); if (state.sel === i) select(i); cardError(e.message); }
+};
 
 async function ensureLogin() {
   const st = await api('/api/state'); if (st.credentials) return true;
@@ -534,6 +615,7 @@ async function startFocus(indexes) {
       if (j.state === 'error') return cardError(j.message);
       if (j.state === 'done') {
         if (state.sel == null || indexes.includes(state.sel)) showFigures(j.result);
+        (j.result.all || [j.result]).forEach(r => r.map && showOverlay(r.map));
         $($('viewer').innerHTML ? 'viewer' : 'gallery').scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
     });
@@ -561,7 +643,7 @@ function bulkCard(title) {
   state.sel = null; $('card').style.display = ''; $('gallery').innerHTML = $('viewer').innerHTML = '';
   $('area-opts').style.display = '';
   $('c-name').textContent = title; $('c-info').textContent = ''; $('c-why').textContent = ''; $('c-msg').textContent = '';
-  $('c-download').style.display = $('c-focus').style.display = 'none'; $('focus-opts').style.display = '';
+  $('c-download').style.display = $('c-focus').style.display = $('c-map').style.display = 'none'; $('focus-opts').style.display = '';
   const modes = [...new Set(checkedList().map(i => state.products[i].mode))];
   if (modes.length === 1) showOptions(modes[0]);
   $('card').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -648,7 +730,7 @@ $('demo').onclick = async () => {
     $('area-opts').style.display = 'none';
     $('c-name').textContent = `synthetic ${key} product`;
     $('c-info').textContent = 'Simulated echoes with the real timing of the mode, narrow sub-swaths, bright test points: see how each step works before downloading a real product.';
-    $('c-download').style.display = $('c-focus').style.display = $('focus-opts').style.display = 'none';
+    $('c-download').style.display = $('c-focus').style.display = $('c-map').style.display = $('focus-opts').style.display = 'none';
     $('focus-hint').textContent = state.modes[key].focusing;
     $('card').scrollIntoView({ behavior: 'smooth', block: 'start' });
     follow(job, (j) => { $('demo').disabled = false; if (j.state === 'done' && state.sel == null) showFigures(j.result); });

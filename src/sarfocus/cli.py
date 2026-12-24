@@ -9,6 +9,7 @@
     sarfocus focus --pols hh --count 8192                             # Stripmap: steps 1-6 -> SLC, with plots
     sarfocus focus --swaths iw1,iw2 --bursts 2                        # IW / EW / WV: which beams, how many bursts
     sarfocus show outputs/<product>/slc_hh.npz                        # amplitude + phase quick look
+    sarfocus map --open                                               # the focused image on a map, north up
     sarfocus compare --download                                       # our SLC against ESA's: position, phase, sharpness
     sarfocus demo --mode iw                                           # everything on a synthetic product
 
@@ -175,6 +176,10 @@ def cmd_focus(a, ws: Workspace):
                          plots=not a.no_plots, swaths=a.swaths.split(",") if a.swaths else None,
                          bursts=3 if a.bursts is None else a.bursts, aoi=aoi, buffer=a.buffer / 100,
                          terrain=terrain_for(aoi, a.height) if aoi else None, fullres=not a.no_fullres)
+    if not a.no_map:
+        from .pipeline import map_product
+        map_product(slcs, out, safe=safe, height=a.height, plots=not a.no_plots)
+        log.info(f"\non the map, to open in a browser: {out / 'map' / 'index.html'}")
     if not a.no_fullres:
         log.info("\nfull resolution, to open in a browser: "
                  + ", ".join(str(out / "fullres" / f"slc_{k}.html") for k in slcs))
@@ -194,6 +199,34 @@ def cmd_show(a, ws: Workspace):
     out = Path(a.out) if a.out else Path(a.slc).with_name(Path(a.slc).stem + "_quicklook.png")
     plot_slc_file(slc, out, looks=(a.looks, 1) if a.looks else None)
     log.info(f"-> {out}")
+
+
+def cmd_map(a, ws: Workspace):
+    from .pipeline import map_product, run_map_demo
+    if a.demo:
+        out = run_map_demo(ws, plots=not a.no_plots)
+    else:
+        safe = ws.find_product(a.product) if a.product else _newest_focused(ws)
+        out = ws.output_dir(safe)
+        have = {p.stem.removeprefix("slc_"): p for p in sorted(out.glob("slc_*.npz"))}
+        pols = a.pols.lower().split(",") if a.pols else None
+        slcs = {k: p for k, p in have.items() if pols is None or k in pols or k.split("_")[0] in pols}
+        if not slcs:
+            raise SystemExit(f"no focused {a.pols.upper() + ' ' if a.pols else ''}image in {out}: `sarfocus focus` first")
+        log.info(f"product: {safe.name}")
+        map_product(slcs, out, safe=safe, height=a.height, zoom=a.zoom, plots=not a.no_plots)
+    page = out / "map" / "index.html"
+    log.info(f"\nto open in a browser: {page}\nfor QGIS: " + ", ".join(str(p) for p in sorted(page.parent.glob("*.tif")))
+             + ("" if a.no_plots else f"\nfigures: {out / 'figures' / 'map_*.png'}"))
+    if a.open:
+        webbrowser.open(page.as_uri())
+
+
+def _newest_focused(ws: Workspace) -> Path:
+    found = {p: max((f.stat().st_mtime for f in ws.output_dir(p).glob("slc_*.npz")), default=0) for p in ws.raw_products()}
+    if not any(found.values()):
+        raise SystemExit(f"no focused image in {ws.outputs}: `sarfocus focus` first, or try `sarfocus map --demo`")
+    return max(found, key=found.get)
 
 
 def _newest_stripmap(ws: Workspace) -> Path:
@@ -340,6 +373,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--buffer", type=float, default=5, help="margin around the area, in %% of its size (default 5)")
     p.add_argument("--height", type=float, help="height of the terrain in m (default: downloaded for the area)")
     p.add_argument("--no-fullres", action="store_true", help="don't write the full resolution pictures")
+    p.add_argument("--no-map", action="store_true", help="don't put the image on the map (`sarfocus map` can do it later)")
     p.add_argument("--pols", help="comma separated, e.g. hh,hv (default: all)")
     p.add_argument("--swaths", help="IW / EW / WV: comma separated, e.g. iw1,iw2 (default: all)")
     p.add_argument("--bursts", type=int,
@@ -351,6 +385,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("slc", help="outputs/<product>/slc_<pol>.npz")
     p.add_argument("--looks", type=int, help="azimuth looks for the amplitude (default: ~square ground pixels)")
     p.add_argument("--out", help="PNG path (default: next to the SLC)")
+
+    p = add("map", cmd_map, "put a focused image on the map: north up, over OpenStreetMap or a satellite picture")
+    p.add_argument("product", nargs="?", help="path, name or search number (default: the last one focused)")
+    p.add_argument("--pols", help="comma separated, e.g. hh,hv (default: all the focused ones)")
+    p.add_argument("--zoom", type=int, help="zoom of the web map, one more = pixels twice smaller (default: like the image)")
+    p.add_argument("--height", type=float, help="same height everywhere, in m above the sea (default: terrain downloaded)")
+    p.add_argument("--open", action="store_true", help="open the map in the browser")
+    p.add_argument("--demo", action="store_true", help="try it on a simulated image of a real island")
+    p.add_argument("--no-plots", action="store_true", help="only the map, without the pedagogic figures")
 
     p = add("compare", cmd_compare, "check our Stripmap image against ESA's SLC of the same acquisition")
     p.add_argument("product", nargs="?", help="the Level-0 product, already focused (default: the newest Stripmap one)")

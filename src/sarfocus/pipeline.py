@@ -155,6 +155,10 @@ def focus_product(safe, pols=None, first: int | None = None, count: int = 8192,
         fig.mkdir(parents=True, exist_ok=True)
         for old in fig.glob("focus_*.png"):          # figures of a previous run with other options
             old.unlink()
+    if out_dir:                                      # the map of the previous images
+        shutil.rmtree(out_dir / "map", ignore_errors=True)
+        for old in (out_dir / "figures").glob("map_*.png"):
+            old.unlink()
     mode = product_mode(product)
     clock(f"{product!r}, mode {mode} ({MODES[mode].name})")
     windows = dict(range_window=range_window, azimuth_window=azimuth_window)
@@ -258,7 +262,7 @@ def focus_stripmap(product: Level0Product, pols, manifest: dict, clock, first=No
     packets in `packet_index` (a Wave vignette), or only what is needed for `window` (a
     geocode.RadarWindow). `suffix` is added to the names of the SLCs."""
     from . import viz as base_viz
-    from .geocode import geolocation_grid
+    from .geocode import geolocation_grid, tx_delay
     from .params import RadarParams
     from .stripmap import doppler, orbit, rda
     from .stripmap import viz
@@ -430,6 +434,7 @@ def focus_stripmap(product: Level0Product, pols, manifest: dict, clock, first=No
             "doppler_centroid_hz": [float(np.min(g.fdc)), float(np.max(g.fdc))],
             "v_eff_m_s": [float(geo.v_eff.min()), float(geo.v_eff.max())],
             "range_window": range_window, "azimuth_window": azimuth_window, "looks": [1, 1],
+            "orbit": orbit.pvt_to_meta(pvt), "tx_delay_s": tx_delay(l0.headers, l0.echo_index() if packet_index is None else packet_index),
             **manifest, **(extra_meta or {}),
         }
         if window is not None:
@@ -464,6 +469,80 @@ def focus_stripmap(product: Level0Product, pols, manifest: dict, clock, first=No
         _save(viz.plot_dual_pol({"hh": ql_final["vv"], "hv": ql_final["vh"]}, extent_km),
               fig / "focus_8_dual_pol.png")
     return slcs
+
+
+def map_product(slcs: dict, out_dir, safe=None, height: float | None = None, zoom: int | None = None, plots: bool = True,
+                terrain=None) -> dict:
+    """Put focused images on the map. slcs: {"hh": SLC or path of its .npz, ...}, all from one product.
+    Writes out_dir/map/ (web page, tiles, GeoTIFF: see mapping_export.py) and, with plots=True,
+    out_dir/figures/map_*.png. `safe`: the Level-0 product, needed only for the SLCs focused
+    before the orbit was saved with them. Returns {"hh": mapping.Geocoded, ...}."""
+    from . import mapping, mapping_viz
+    from .mapping_export import write_map
+    clock = _Clock()
+    out_dir = Path(out_dir)
+    fig = out_dir / "figures"
+    fig.mkdir(parents=True, exist_ok=True)
+    for old in fig.glob("map_*.png"):
+        old.unlink()
+    done, flat, like = {}, None, None
+    for key, s in slcs.items():
+        s = s if isinstance(s, SLC) else SLC.load(s)
+        radar = mapping.RadarGrid.from_slc(s, safe)
+        first = not done
+        if like is None or not like.radar.same_as(radar):
+            bounds = mapping.map_bounds(radar, terrain)
+            grid = mapping.choose_grid(s, bounds, zoom)
+            relief = terrain or mapping.terrain_for_map(grid.bounds, height)
+            clock(f"{key.upper()}: terrain {relief.source}, {relief.height.min():.0f} to {relief.height.max():.0f} m above the sea")
+            like = None
+        g = mapping.geocode_slc(s, relief, safe=safe, grid=grid, like=like)
+        like = g
+        lat = (grid.bounds[1] + grid.bounds[3]) / 2
+        clock(f"{key.upper()}: on the map, {grid.shape[1]} x {grid.shape[0]} pixels of {grid.ground_step(lat):.1f} m "
+              f"(zoom {grid.zoom}), {g.looks[0]} x {g.looks[1]} samples averaged")
+        check = None
+        if first:                                              # the explanations: for one image
+            check = mapping.check_with_relief(g)
+            if check is None:
+                clock("position check: not enough relief here to compare the image with its terrain")
+            elif not check.reliable:
+                clock("position check: the image and its relief don't match clearly enough to tell (gentle relief, or an image "
+                      "far from its place): look at the coast or the rivers on the map")
+            else:
+                clock(f"position check: the image and its relief agree best {check.east:+.0f} m east, {check.north:+.0f} m north "
+                      "of where it is (0 = perfect; expect about one terrain pixel, 20 to 40 m)")
+            if relief.height.size > 1 and np.ptp(relief.height) > 20:
+                small = mapping.choose_grid(s, bounds, None, 6e6)          # enough to show the difference
+                if small.zoom > grid.zoom:
+                    small = grid
+                flat = mapping.geocode_slc(s, mapping.Terrain.constant(0), safe=safe, grid=small)
+        if plots:
+            if first:
+                _save(mapping_viz.plot_question(g, s), fig / "map_1_question.png")
+                if flat is not None:
+                    _save(mapping_viz.plot_table(g, flat), fig / "map_2_table.png")
+                    same = flat if flat.grid == grid else mapping.geocode_slc(s, mapping.Terrain.constant(0), safe=safe, grid=grid)
+                    _save(mapping_viz.plot_relief(g, same), fig / "map_3_relief.png")
+                if check is not None:
+                    _save(mapping_viz.plot_check(g, check), fig / "map_5_check.png")
+            _save(mapping_viz.plot_result(g, s), fig / f"map_4_result_{key}.png", dpi=130)
+        done[key] = g
+        del s
+    page = write_map(out_dir / "map", done, flat)
+    clock(f"map: {page}")
+    return done
+
+
+def run_map_demo(ws, plots: bool = True) -> Path:
+    """A simulated image of a real island (needs its terrain: internet), put on the map."""
+    from .mapping_demo import simulate_place
+    log.info("simulating a radar image of Ischia (Italy) from its real terrain...")
+    slc, terrain, _ = simulate_place()
+    out = ws.output_dir("S1X_DEMO_MAP")
+    slc.save(out / "slc_hh.npz")
+    map_product({"hh": slc}, out, terrain=terrain, plots=plots)
+    return out
 
 
 def run_demo(ws, mode: str = "sm", size: int = 4096, clutter: int = 400, bursts: int = 2, plots: bool = True) -> Path:
@@ -520,6 +599,11 @@ CAPTIONS = [
     ("focus_9_aoi", "Your area in the focused image, and a zoom at full resolution"),
     ("focus_9_dual", "Two polarisations, colour composite"),
     ("focus_9_vignettes", "The vignettes and their swell spectrum"),
+    ("map_1", "On the map, 1: where is each place in the radar image?"),
+    ("map_2", "On the map, 2: the table, line and column to read for each pixel"),
+    ("map_3", "On the map, 3: without and with the terrain"),
+    ("map_4", "On the map, 4: before, after, and what the relief hides"),
+    ("map_5", "On the map, 5: is it in the right place?"),
     ("compare_0", "Our image against ESA's: every test at a glance"),
     ("compare_1", "Against ESA's: is every pixel in the right place?"),
     ("compare_2", "Against ESA's: coherence and phase difference"),

@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>sarfocus: the image on the map</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; font: 13px/1.4 system-ui, -apple-system, sans-serif; }
+  body { display: flex; flex-direction: column; }
+  #bar { display: flex; gap: 6px 16px; align-items: center; flex-wrap: wrap; padding: 6px 12px; background: #f7f7f5; border-bottom: 1px solid #ddd; }
+  #title { font-weight: 600; overflow-wrap: anywhere; } #where { margin-left: auto; color: #444; font-variant-numeric: tabular-nums; }
+  #view { flex: 1; } label { white-space: nowrap; } button { font: inherit; padding: 3px 9px; cursor: pointer; }
+  .key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin: 0 3px 0 8px; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <span id="title"></span><span id="layers"></span>
+  <label>opacity <input id="opacity" type="range" min="0" max="100" value="100"></label>
+  <span id="where"></span>
+</div>
+<div id="view"></div>
+<script>
+const I = __INFO__, $ = (id) => document.getElementById(id);
+$('title').textContent = [I.title, I.date.replace('T', ' ')].filter(Boolean).join(' · ') + ` · ${I.pixel_m} m per pixel`;
+const map = L.map('view');
+const base = {
+  'Map (OpenStreetMap)': L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }),
+  'Satellite (Esri)': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    { maxZoom: 19, attribution: 'Imagery &copy; Esri, Maxar, Earthstar Geographics' }),
+  'Relief (OpenTopoMap)': L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom: 17, attribution: '&copy; OpenStreetMap contributors, SRTM, OpenTopoMap (CC-BY-SA)' }) };
+Object.values(base)[0].addTo(map);
+L.control.layers(base, null, { collapsed: false }).addTo(map);
+L.control.scale({ imperial: false }).addTo(map);
+
+const box = ([w, s, e, n]) => L.latLngBounds([s, w], [n, e]);
+let all = null;
+const layers = I.layers.map((d) => {
+  const b = box(d.bounds); all = all ? all.extend(b) : L.latLngBounds(b.getSouthWest(), b.getNorthEast());
+  return { ...d, tiles: L.tileLayer(`${d.id}/{z}/{x}/{y}.png`, { minNativeZoom: d.zmin, maxNativeZoom: d.zmax, maxZoom: 19, bounds: b,
+    zIndex: d.kind === 'mask' ? 20 : 10 }) };
+});
+// images of the same polarisation are shown together (sub-swaths of IW / EW); the others replace each other
+const group = (d) => d.kind === 'image' ? d.id.split('_')[0] : d.id;
+const names = [...new Set(layers.map(group))], first = names[0];
+names.forEach((n) => {
+  const mine = layers.filter((d) => group(d) === n), kind = mine[0].kind;
+  const l = document.createElement('label'), i = document.createElement('input');
+  i.type = kind === 'mask' ? 'checkbox' : 'radio'; i.name = i.type; i.checked = n === first; i.dataset.n = n;
+  l.append(i, ' ' + (kind === 'image' ? n.toUpperCase() : mine[0].label) + ' ');
+  if (kind === 'mask') l.insertAdjacentHTML('beforeend', '<span class="key" style="background:#e8743b"></span>layover<span class="key" style="background:#2a6fdb"></span>shadow ');
+  i.onchange = show; $('layers').append(l);
+});
+function show() {
+  document.querySelectorAll('#layers input').forEach((i) => layers.filter((d) => group(d) === i.dataset.n).forEach((d) => {
+    if (i.checked) d.tiles.addTo(map); else map.removeLayer(d.tiles); }));
+  fade();
+}
+function fade() { layers.forEach((d) => d.tiles.setOpacity($('opacity').value / 100)); }
+$('opacity').oninput = fade;
+if (I.aoi && I.aoi.length > 2) L.polyline(I.aoi.map(([x, y]) => [y, x]), { color: '#ff4d3d', weight: 2, interactive: false }).addTo(map);
+map.fitBounds(all); show();
+map.on('mousemove', (e) => $('where').textContent = `${e.latlng.lat.toFixed(5)}, ${e.latlng.lng.toFixed(5)} (lat, lon)`);
+</script>
+</body>
+</html>

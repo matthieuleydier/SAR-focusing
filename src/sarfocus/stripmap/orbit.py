@@ -60,6 +60,11 @@ def decode_pvt(headers: dict) -> dict:
     return {"t": r[:, 0], "pos": r[:, 1:4], "vel": r[:, 4:7]}
 
 
+def pvt_to_meta(pvt: dict) -> dict:
+    """The records as plain lists: they travel with the SLC, to put it on a map later."""
+    return {k: np.asarray(pvt[k]).tolist() for k in ("t", "pos", "vel")}
+
+
 @dataclass
 class Orbit:
     """Smooth orbit: a low-order polynomial in time through the PVT records."""

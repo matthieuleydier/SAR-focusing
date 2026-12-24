@@ -19,13 +19,14 @@ intermediate result and has a plot, so you can *see* what each step does.
 | 3 | RCMC | Range cell migration correction: straighten the hyperbolas (sinc interpolation) | `sarfocus/rcmc.py` | ✅ |
 | 4 | Azimuth compression | Matched filter on the Doppler phase history, then inverse FFT | `sarfocus/azimuth_compression.py` | ✅ |
 | 5 | SLC products | Amplitude (dB), phase | `sarfocus/slc.py` | ✅ |
+| 10 | On the map | Each pixel of the map is looked up in the radar image, with the orbit and the terrain: north up, over OpenStreetMap | `sarfocus/mapping.py` | ✅ ([below](#putting-the-image-on-the-map)) |
 | — | Visualisation | Chirp, every pipeline step (amp + phase), impulse response vs. theory | `sarfocus/viz.py` | ✅ |
 | 1–5 on real data | Stripmap focusing | Orbit → effective velocity, Doppler centroid, squinted RDA on the real echoes, HH/HV SLCs | `sarfocus/stripmap/` | ✅ ([below](#focusing-the-real-product-range-doppler-algorithm)) |
 | 1–9 | IW and EW focusing (TOPS) | The beam rotates: unfold the Doppler, focus each burst, stitch bursts and sub-swaths | `sarfocus/tops/` | ✅ ([below](#the-other-modes-iw-ew-and-wv)), simulated data only so far |
 | 1–6 | WV focusing | Each vignette is a small Stripmap image, plus its swell spectrum | `sarfocus/wave.py` | ✅ simulated data only so far |
 
 Next steps: Doppler ambiguity estimation, secondary range compression, radiometric
-calibration, putting the image on the map (geocoding).
+calibration, interferograms.
 
 ![Impulse response of a focused point target](docs/img/02_impulse_response.png)
 
@@ -46,6 +47,7 @@ uv run sarfocus download 3
 uv run sarfocus info                          # acquisition time, orbit, footprint, echoes
 uv run sarfocus decode                        # step 0 with its 7 figures
 uv run sarfocus focus --pols hh,hv            # focus your area (+5 %), one figure per step -> SLCs + full resolution pictures
+uv run sarfocus map --open                      # the image on the map, north up (done by focus too)
 uv run sarfocus compare --download             # is it right? our Stripmap SLC against ESA's
 uv run sarfocus show outputs/<product>/slc_hh.npz   # IW / EW / WV: one file per beam, slc_vv_iw1.npz...
 ```
@@ -87,6 +89,11 @@ A page with three columns: the controls, the map, the results.
 If the connection drops, searches and downloads are tried again by themselves (a download waits up
 to about 80 seconds in all). If that is not enough, what was received is kept: press **Download**
 again and it asks Copernicus for the missing part only (if the server can't do that, it starts over).
+
+6. **On the map**: once focused, the image appears on the map, the right way round. A box on the map sets the
+   opacity, switches between polarisations, shows what the relief hides, or the same image *without* the
+   relief correction. Images of several dates can be on the map together. For an image focused before
+   this existed, the **On the map** button does it (no need to focus again).
 
 The page talks to a small server on your own computer only (127.0.0.1); it uses the same
 functions as the commands below, and the same `data/` and `outputs/` folders, so you can mix both.
@@ -181,6 +188,51 @@ ground. Then only the echoes, bursts and range samples it needs are focused.
 
 The code: `geocode.py` (map -> radar), `catalog/terrain.py` (heights), `fullres.py` (pictures).
 
+### Putting the image on the map
+
+```bash
+uv run sarfocus map --open            # the last image focused (`focus` does it by itself, --no-map to skip it)
+uv run sarfocus map 3 --zoom 14       # product #3 of the last search, smaller pixels
+uv run sarfocus map --demo --open     # no product? an image of Ischia (Italy), simulated from its real terrain
+```
+
+A radar image looks rotated and mirrored on a map, and its mountains lean towards the satellite. To straighten it we
+start **from the map**: for each of its pixels, which line and column of the radar image show this place?
+
+![Four places followed from the map to the radar image](docs/img/09_map_question.png)
+
+1. the map pixel gives a longitude and a latitude;
+2. the terrain gives its height above the sea; the *geoid* turns it into a height above the ellipsoid, the reference of the
+   orbit (up to 100 m apart; the ~50 m of France would shift a Stripmap S1 image by ~115 m);
+3. the orbit says when the satellite passed beside this point, and how far (zero Doppler, as for [your area](#focusing-only-your-area-at-full-resolution));
+4. time and distance give the line and the column. The pulse was sent ~5 ms before the packet that contains its echo is
+   dated: the satellite flew on meanwhile, ~17 m, which is corrected;
+5. the image is read there, averaged to the size of a map pixel.
+
+![Without and with the terrain](docs/img/10_map_relief.jpg)
+
+![Before, after, and what the relief hides](docs/img/11_map_result.jpg)
+
+| Output | |
+|--------|---|
+| `map/index.html` | the image over OpenStreetMap, a satellite picture or a relief map: opacity, polarisations, with / without the relief |
+| `map/<pol>.tif` | GeoTIFF (dB, not calibrated, EPSG:3857), for QGIS |
+| `figures/map_1..5_*.png` | the steps: the question, the line / column table, the effect of the relief, the result, the position check |
+
+- **Layover** (orange): a slope steeper than the incidence angle; its top is closer to the radar than its foot, several places
+  fall in one pixel and can't be separated. The bright smears are that energy spread again over the slope. **Shadow** (blue):
+  not lit at all. Only the slopes themselves are marked, not the ground around them that shares their pixels.
+- **Is it in the right place?** The log and `map_5_check.png` compare the brightness of the slopes with what the terrain
+  predicts. It needs relief; expect about one terrain pixel (20 to 40 m). On a plain, look at the coast or the rivers.
+- **Several dates** fall on exactly the same pixels: the grid is that of web maps, always the same for a given zoom.
+- **The phase** is not on the map: for one image it is random (speckle). An interferogram will be computed in radar geometry
+  first, then projected with the same table: `geocode_slc(slc, terrain).project(interferogram)`.
+- Not corrected: the delay in the air (~2.5 m of distance, so ~5 m on the ground).
+- The terrain comes from the same public tiles as above (up to 150 for a full swath, only tile numbers are sent);
+  `--height 150` downloads nothing. A block of 7000 x 21000 pixels takes about a minute and 5 GB of memory.
+
+The code: `mapping.py` (the five steps), `catalog/geoid.py`, `mapping_export.py` (files), `mapping_viz.py` (figures).
+
 ### Where things go
 
 ```
@@ -188,6 +240,7 @@ data/                       downloaded products (*.SAFE) and search.json
 outputs/search/             maps and timeline of the last search
 outputs/<product>/figures/  one PNG per step of decode / focus (the pedagogic part)
 outputs/<product>/fullres/  the image with every pixel: PNG, and a page to zoom in it
+outputs/<product>/map/      the image on the map: web page, tiles, GeoTIFF
 outputs/<product>/slc_<pol>.npz   focused SLC + its metadata (Stripmap)
 outputs/<product>/slc_<pol>_<beam>.npz   the same in IW / EW (iw1, iw2...) and WV, one per sub-swath or vignette
 ```
@@ -462,6 +515,7 @@ src/sarfocus/
     demo.py          synthetic products of every mode
     pipeline.py      the chain as two functions: decode_product, focus_product (any mode)
     geocode.py       an area on the map -> its place in the radar image (SAR-coding)
+    mapping*.py      the SLC -> an image on the map: computation, files, figures, simulated example
     fullres.py       the SLC as a picture, one pixel per sample, and its zoom page
     slc.py           the SLC object (data + metadata): amplitude, phase, multilook, crop, save/load
     features/        next: interferograms, coherence, segmentation (built on SLC objects)
