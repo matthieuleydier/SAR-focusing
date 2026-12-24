@@ -294,6 +294,7 @@ def _make_slc(image, prepared, product, manifest, mode, pol, name, range_window,
     return SLC(image, {
         "product": product.path.name, "mode": mode.key, "swath": name, "polarisation": pol,
         "wavelength_m": g.wavelength, "prf_hz": 1 / g.line_step, "pulse_prf_hz": g.prf, "fs_hz": g.fs,
+        "internal_delay_s": product.open(pol).internal_delay_s,
         "r_first_m": prepared[0].geom.r_first + col0 * g.range_pixel, "range_pixel_m": g.range_pixel,
         "azimuth_pixel_m": v_ground * g.line_step,
         "incidence_deg": [float(np.interp(prepared[0].geom.r_first + c * g.range_pixel, geo.slant_range, geo.incidence_deg))

@@ -1,6 +1,7 @@
 """`sarfocus compare`: right on a correct image, and able to see the classic faults."""
 
 import json
+import os
 import urllib.parse
 
 import numpy as np
@@ -107,7 +108,7 @@ def test_compare_command_finds_the_slc_and_says_how_to_get_it(tmp_path, monkeypa
     ws = Workspace(tmp_path)
     (ws.data / RAW).mkdir(parents=True)
     assert main(["--workspace", str(tmp_path), "compare"]) == 1
-    assert "`sarfocus focus` first" in capsys.readouterr().out
+    assert f"focus {RAW}` first" in capsys.readouterr().out
     meta = {"polarisation": "hh", "azimuth_time_s": esa.utc_to_gps("2026-12-19T12:10:40"), "prf_hz": 1900.0, "mode": "SM"}
     SLC(np.zeros((8, 8), np.complex64), meta).save(ws.output_dir(ws.data / RAW) / "slc_hh.npz")
     asked = []
@@ -123,3 +124,39 @@ def test_compare_command_finds_the_slc_and_says_how_to_get_it(tmp_path, monkeypa
     # once ESA's SLC is in data/, the other commands still pick the raw product
     (ws.data / slc_name("121034", "121100")).mkdir()
     assert ws.find_product().name == RAW
+
+
+def test_compare_skips_a_newer_product_of_another_mode(tmp_path, capsys):
+    ws = Workspace(tmp_path)
+    ew = "S1A_EW_RAW__0SDH_20150107T054342_20150107T054450_004061_004E75_F21D.SAFE"
+    (ws.data / ew).mkdir(parents=True)
+    assert main(["--workspace", str(tmp_path), "compare"]) == 1
+    assert "no Stripmap product" in capsys.readouterr().out
+    (ws.data / RAW).mkdir()
+    os.utime(ws.data / RAW, (1, 1))                            # older than the EW one
+    assert main(["--workspace", str(tmp_path), "compare"]) == 1
+    assert f"product: {RAW}" in capsys.readouterr().out
+    SLC(np.zeros((8, 8), np.complex64), {"polarisation": "hh", "mode": "EW"}).save(ws.output_dir(ws.data / ew) / "slc_hh_ew1.npz")
+    assert main(["--workspace", str(tmp_path), "compare", ew]) == 1
+    assert "is EW: only Stripmap" in capsys.readouterr().out
+
+
+def test_the_delay_inside_the_instrument(pair, tmp_path):
+    """Removed from the ranges when the file comes from a known satellite, and the comparison says
+    how much of a range error it explains."""
+    from sarfocus.level0 import Level0File
+    from sarfocus.level0.constants import C_LIGHT, INTERNAL_DELAY_S
+    dat = next(pair[0].glob("*.dat"))
+    (tmp_path / dat.name.replace("s1x", "s1c")).symlink_to(dat)
+    x, c = Level0File(dat), Level0File(tmp_path / dat.name.replace("s1x", "s1c"))
+    assert x.internal_delay_s == pair[2].meta["internal_delay_s"] == 0
+    d = INTERNAL_DELAY_S["S1C"] * C_LIGHT / 2
+    assert d == pytest.approx(62.22, abs=0.02)
+    assert np.allclose(x.headers["near_range_m"] - c.headers["near_range_m"], d)
+
+    ref = EsaSLC.open(pair[1], "hh")
+    ref.info["internal_delay_s"] = INTERNAL_DELAY_S["S1C"]          # ESA removed it, "we" forgot it
+    slc = SLC(pair[2].data, dict(pair[2].meta, r_first_m=pair[2].meta["r_first_m"] + d))
+    r = compare_product(slc, ref)
+    assert r["range_shift_m"] == pytest.approx(d, abs=0.05) and grades(r)["Position, range"] == "bad"
+    assert "explains +62.22 m" in r["notes"][0]

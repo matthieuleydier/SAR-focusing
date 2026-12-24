@@ -179,6 +179,7 @@ def read_annotation(path) -> dict:
                    (("hz", "processingBandwidth", num), ("window", "windowType", text), ("coef", "windowCoefficient", num))},
         info={"shape": (int(num(img + "numberOfLines")), int(num(img + "numberOfSamples"))),
               "mode": text("adsHeader/mode"), "rank": int(num(down + "downlinkValues/rank")),
+              "internal_delay_s": float(root.findtext(".//replicaInformation/referenceReplica/timeDelay") or "nan"),
               "bistatic_corrected": text(proc + "bistaticDelayCorrectionApplied") == "true"})
 
 
