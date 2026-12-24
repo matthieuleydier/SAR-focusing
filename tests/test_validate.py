@@ -139,3 +139,24 @@ def test_compare_skips_a_newer_product_of_another_mode(tmp_path, capsys):
     SLC(np.zeros((8, 8), np.complex64), {"polarisation": "hh", "mode": "EW"}).save(ws.output_dir(ws.data / ew) / "slc_hh_ew1.npz")
     assert main(["--workspace", str(tmp_path), "compare", ew]) == 1
     assert "is EW: only Stripmap" in capsys.readouterr().out
+
+
+def test_the_delay_inside_the_instrument(pair, tmp_path):
+    """Removed from the ranges when the file comes from a known satellite, and the comparison says
+    how much of a range error it explains."""
+    from sarfocus.level0 import Level0File
+    from sarfocus.level0.constants import C_LIGHT, INTERNAL_DELAY_S
+    dat = next(pair[0].glob("*.dat"))
+    (tmp_path / dat.name.replace("s1x", "s1c")).symlink_to(dat)
+    x, c = Level0File(dat), Level0File(tmp_path / dat.name.replace("s1x", "s1c"))
+    assert x.internal_delay_s == pair[2].meta["internal_delay_s"] == 0
+    d = INTERNAL_DELAY_S["S1C"] * C_LIGHT / 2
+    assert d == pytest.approx(62.22, abs=0.02)
+    assert np.allclose(x.headers["near_range_m"] - c.headers["near_range_m"], d)
+
+    ref = EsaSLC.open(pair[1], "hh")
+    ref.info["internal_delay_s"] = INTERNAL_DELAY_S["S1C"]          # ESA removed it, "we" forgot it
+    slc = SLC(pair[2].data, dict(pair[2].meta, r_first_m=pair[2].meta["r_first_m"] + d))
+    r = compare_product(slc, ref)
+    assert r["range_shift_m"] == pytest.approx(d, abs=0.05) and grades(r)["Position, range"] == "bad"
+    assert "explains +62.22 m" in r["notes"][0]

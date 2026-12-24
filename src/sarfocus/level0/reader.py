@@ -25,7 +25,7 @@ from ..modes import mode_of
 from ..params import RadarParams
 from . import fdbaq, packets
 from .bursts import find_bursts
-from .constants import C_LIGHT, FC
+from .constants import C_LIGHT, FC, INTERNAL_DELAY_S
 
 
 class Level0File:
@@ -36,6 +36,10 @@ class Level0File:
         self.buf = packets.open_dat(self.path)
         self.offsets = packets.packet_offsets(self.buf)
         self.headers = packets.parse_headers(self.buf, self.offsets)
+        # the file name says which satellite it is: s1c-s1-raw-s-hh-... (synthetic products: s1x, no delay)
+        self.internal_delay_s = INTERNAL_DELAY_S.get(self.path.name[:3].upper(), 0.0)
+        self.headers["first_sample_time_s"] = self.headers["first_sample_time_s"] - self.internal_delay_s
+        self.headers["near_range_m"] = C_LIGHT / 2 * self.headers["first_sample_time_s"]
 
     def __len__(self):
         return self.offsets.size

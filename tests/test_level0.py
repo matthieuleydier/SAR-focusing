@@ -75,7 +75,7 @@ def test_headers_roundtrip():
 def synthetic_file(tmp_path_factory):
     p = RadarParams(fs=sampling_frequency(6), n_range=512, n_azimuth=2048)
     raw = simulate_point_targets(p, [(0, 0, 1.0)], noise_db=-20)
-    path = tmp_path_factory.mktemp("l0") / "s1c-s1-raw-s-hh-synthetic.dat"
+    path = tmp_path_factory.mktemp("l0") / "s1x-s1-raw-s-hh-synthetic.dat"
     encode.write_synthetic_level0(path, raw, p, rgdec=6, n_noise=4)
     return path, p, raw
 

@@ -371,6 +371,9 @@ The numbers are in `outputs/<product>/compare_<pol>.json`. What is *not* an erro
 
 - **A constant phase**: it disappears in any interferogram. We have -pi/4, from the azimuth FFT (stationary phase), which our filter does not compensate.
 - **~2.8 ms (~19 m) in azimuth**: ESA dates its lines half an echo travel time earlier than the packets do. The verdict removes it.
+- **The delay inside the instrument** *was* an error: the signal spends ~0.4 us in the electronics, which made
+  our first real image 62 m too far. It is now removed (`INTERNAL_DELAY_S` in `level0/constants.py`), and the
+  comparison prints the value ESA measured for your product next to ours.
 - **A coherence below 1**: ESA keeps a narrower Doppler band and uses another window. The best possible value is
   computed from the two spectra, and that is what ours is compared with.
 - **Wider points**: our Hamming window is gentler (lower sidelobes, wider peak); this is taken into account too.

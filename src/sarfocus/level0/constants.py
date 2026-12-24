@@ -23,6 +23,17 @@ SYNC_MARKER = 0x352EF853  # every valid secondary header contains this word
 # first sample (spec: delta_t_suppl = 320 / (8 F_REF), about 1.07 us).
 DELTA_T_SUPPL = 320 / (8 * F_REF)
 
+# Time the signal spends inside the instrument (cables, amplifiers), and not travelling to the ground:
+# it makes everything look ~65 m too far, so we remove it from the time of the first sample. ESA measures
+# it all along the orbit with calibration pulses that go through the electronics only, and writes it in
+# its SLC annotations (internalTimeDelay). It barely changes for one satellite:
+INTERNAL_DELAY_S = {
+    "S1A": 0.4447e-6,    # ESA annotations, 2021 and 2022 (SM, IW, EW: the same within 1 ns)
+    "S1B": 0.4370e-6,    # ESA annotations, 2021
+    "S1C": 0.4151e-6,    # what `sarfocus compare` measured on one Stripmap product, 2026-12-19
+    "S1D": 0.43e-6,      # unknown: mean of the others, right within a few metres
+}
+
 # ---- Range decimation: the on-board filter that sets the sampling rate ----
 # code -> (L, M): fs = L/M * 4 F_REF ; and filter length NF in samples
 RANGE_DECIMATION = {

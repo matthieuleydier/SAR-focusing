@@ -423,7 +423,7 @@ def focus_stripmap(product: Level0Product, pols, manifest: dict, clock, first=No
         v_ground = float(np.median(geo.v_ground))
         inc = np.interp(r_valid, geo.slant_range, geo.incidence_deg)
         meta = {
-            "product": product.path.name, "mode": l0.mode, "polarisation": pol, "wavelength_m": lam, "prf_hz": prf, "fs_hz": fs,
+            "product": product.path.name, "mode": l0.mode, "polarisation": pol, "wavelength_m": lam, "prf_hz": prf, "fs_hz": fs, "internal_delay_s": l0.internal_delay_s,
             "r_first_m": float(r_valid[0]), "range_pixel_m": g.range_pixel, "azimuth_pixel_m": v_ground / prf,
             "incidence_deg": [float(inc[0]), float(inc[-1])],
             "first_echo": offset + line0, "azimuth_time_s": float(t_echo[line0]),

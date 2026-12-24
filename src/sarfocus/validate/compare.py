@@ -151,7 +151,12 @@ def compare_product(ours: SLC, esa_safe, raw_safe=None, out_dir=None, plots: boo
         check("Sharpness", max(0, worst - 1), f"points {100 * max(0, worst - 1):.0f} % wider than expected", 0.1, 0.3,
               "blurred points (the choice of window is taken into account)")
     notes = []
-    if abs(far_m) > 5 * meta["range_pixel_m"]:
+    delay_ours, delay_esa = meta.get("internal_delay_s", 0.0), esa.info.get("internal_delay_s", np.nan)
+    explained_m = (delay_esa - delay_ours) * C_LIGHT / 2
+    if np.isfinite(delay_esa):
+        notes.append(f"Delay inside the instrument: ESA removes {delay_esa * 1e6:.4f} us, we remove {delay_ours * 1e6:.4f} us. "
+                     f"That explains {explained_m:+.2f} m of the {far_m:+.2f} m in range.")
+    elif abs(far_m) > 5 * meta["range_pixel_m"]:
         notes.append(f"Range shift: {far_m:+.1f} m = {2 * far_m / C_LIGHT * 1e6:+.3f} us. For reference, the receiver delay we add "
                      f"(DELTA_T_SUPPL) is {DELTA_T_SUPPL * 1e6:.3f} us = {DELTA_T_SUPPL * C_LIGHT / 2:.1f} m.")
     notes.append(f"Constant phase {trend['constant_rad']:+.2f} rad: harmless, it disappears in an interferogram.")
@@ -160,6 +165,7 @@ def compare_product(ours: SLC, esa_safe, raw_safe=None, out_dir=None, plots: boo
         "ours": meta["product"], "esa": esa.name, "polarisation": pol, "verdict": BAD if BAD in grades else WATCH if WATCH in grades else OK,
         "checks": checks, "notes": notes, "search_contrast": contrast,
         "time_shift_ms": late_s * 1e3, "time_convention_ms": convention_s * 1e3, "azimuth_left_m": az_left_m, "range_shift_m": far_m,
+        "internal_delay_ours_s": delay_ours, "internal_delay_esa_s": delay_esa if np.isfinite(delay_esa) else None,
         "distortion_px": bend, "coherence": coh, "coherence_best": best, "doppler_ours_hz": float(np.median(fdc_hz)),
         "doppler_esa_hz": float(np.median(fdc_esa)), "vr_error_m_s": dv, "azimuth_phase_edge_rad": fp["az_edge_rad"],
         "range_phase_edge_rad": fp["rg_edge_rad"],
