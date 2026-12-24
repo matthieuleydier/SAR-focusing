@@ -347,7 +347,7 @@ faint horizontal lines; on a real, dense scene they are hidden.
 
 ```bash
 uv run sarfocus compare --demo          # on a synthetic pair, no download
-uv run sarfocus compare --download      # the last product, already focused: finds and downloads ESA's SLC of the same acquisition
+uv run sarfocus compare --download      # the newest Stripmap product, already focused: finds and downloads ESA's SLC of the same acquisition
 uv run sarfocus compare 3 --pol hv --esa data/S1C_S1_SLC__1SDH_....SAFE      # or choose everything
 ```
 

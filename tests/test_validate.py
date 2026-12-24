@@ -1,6 +1,7 @@
 """`sarfocus compare`: right on a correct image, and able to see the classic faults."""
 
 import json
+import os
 import urllib.parse
 
 import numpy as np
@@ -107,7 +108,7 @@ def test_compare_command_finds_the_slc_and_says_how_to_get_it(tmp_path, monkeypa
     ws = Workspace(tmp_path)
     (ws.data / RAW).mkdir(parents=True)
     assert main(["--workspace", str(tmp_path), "compare"]) == 1
-    assert "`sarfocus focus` first" in capsys.readouterr().out
+    assert f"focus {RAW}` first" in capsys.readouterr().out
     meta = {"polarisation": "hh", "azimuth_time_s": esa.utc_to_gps("2026-12-19T12:10:40"), "prf_hz": 1900.0, "mode": "SM"}
     SLC(np.zeros((8, 8), np.complex64), meta).save(ws.output_dir(ws.data / RAW) / "slc_hh.npz")
     asked = []
@@ -123,3 +124,18 @@ def test_compare_command_finds_the_slc_and_says_how_to_get_it(tmp_path, monkeypa
     # once ESA's SLC is in data/, the other commands still pick the raw product
     (ws.data / slc_name("121034", "121100")).mkdir()
     assert ws.find_product().name == RAW
+
+
+def test_compare_skips_a_newer_product_of_another_mode(tmp_path, capsys):
+    ws = Workspace(tmp_path)
+    ew = "S1A_EW_RAW__0SDH_20150107T054342_20150107T054450_004061_004E75_F21D.SAFE"
+    (ws.data / ew).mkdir(parents=True)
+    assert main(["--workspace", str(tmp_path), "compare"]) == 1
+    assert "no Stripmap product" in capsys.readouterr().out
+    (ws.data / RAW).mkdir()
+    os.utime(ws.data / RAW, (1, 1))                            # older than the EW one
+    assert main(["--workspace", str(tmp_path), "compare"]) == 1
+    assert f"product: {RAW}" in capsys.readouterr().out
+    SLC(np.zeros((8, 8), np.complex64), {"polarisation": "hh", "mode": "EW"}).save(ws.output_dir(ws.data / ew) / "slc_hh_ew1.npz")
+    assert main(["--workspace", str(tmp_path), "compare", ew]) == 1
+    assert "is EW: only Stripmap" in capsys.readouterr().out

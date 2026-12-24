@@ -196,6 +196,17 @@ def cmd_show(a, ws: Workspace):
     log.info(f"-> {out}")
 
 
+def _newest_stripmap(ws: Workspace) -> Path:
+    """What `compare` takes when no product is named: the newest Stripmap one, focused if possible
+    (the newest product of data/ may be an IW or EW one)."""
+    found = [p for p in ws.raw_products() if not any(f"_{m}_" in p.name for m in ("IW", "EW", "WV"))]
+    if not found:
+        raise SystemExit(f"no Stripmap product in {ws.data}, and only Stripmap can be compared for now "
+                         "(`sarfocus compare --demo` shows it on a synthetic pair)")
+    focused = [p for p in found if any(ws.output_dir(p).glob("slc_*.npz"))]
+    return max(focused or found, key=lambda p: p.stat().st_mtime)
+
+
 def cmd_compare(a, ws: Workspace):
     from .validate.compare import compare_product, run_compare_demo
     from .validate import esa
@@ -203,16 +214,18 @@ def cmd_compare(a, ws: Workspace):
         run_compare_demo(ws, plots=not a.no_plots)
         return
     from .slc import SLC
-    safe = ws.find_product(a.product)
+    safe = ws.find_product(a.product) if a.product else _newest_stripmap(ws)
     out = ws.output_dir(safe)
+    log.info(f"product: {safe.name}")
     have = sorted(out.glob("slc_*.npz"))
     pick = [p for p in have if p.stem == f"slc_{a.pol.lower()}"] if a.pol else have[:1]
     if not pick:
-        raise SystemExit(f"no focused {a.pol.upper() if a.pol else 'image'} in {out}: `sarfocus focus` first")
+        raise SystemExit(f"no focused {a.pol.upper() if a.pol else 'image'} in {out}: `sarfocus focus {safe.name}` first")
     ours = SLC.load(pick[0])
     log.info(f"our image: {ours!r}")
     if ours.meta.get("mode", "SM") != "SM":
-        raise SystemExit("only Stripmap can be compared for now")
+        raise SystemExit(f"{safe.name} is {ours.meta['mode']}: only Stripmap can be compared for now. Without a product name, "
+                         "`sarfocus compare` takes the newest Stripmap one")
     if "azimuth_time_s" not in ours.meta:
         raise SystemExit(f"{pick[0].name} was made by an old version: run `sarfocus focus` again")
     if a.esa:
@@ -340,7 +353,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", help="PNG path (default: next to the SLC)")
 
     p = add("compare", cmd_compare, "check our Stripmap image against ESA's SLC of the same acquisition")
-    p.add_argument("product", nargs="?", help="the Level-0 product, already focused (default: newest in data/)")
+    p.add_argument("product", nargs="?", help="the Level-0 product, already focused (default: the newest Stripmap one)")
     p.add_argument("--pol", help="hh, hv, vv or vh (default: the first one focused)")
     p.add_argument("--esa", metavar="SAFE", help="ESA's SLC product (default: the one of the same datatake in data/)")
     p.add_argument("--download", action="store_true", help="download ESA's SLC if it is not in data/")
