@@ -39,6 +39,10 @@ class Workspace:
     def products(self) -> list[Path]:
         return sorted(p for p in self.data.glob("*.SAFE") if p.is_dir())
 
+    def raw_products(self) -> list[Path]:
+        """The ones we can decode and focus: Level-0 only (data/ can also hold ESA's SLCs)."""
+        return [p for p in self.products() if not any(k in p.name for k in ("_SLC_", "_GRD", "_OCN_"))]
+
     def safe_for(self, name: str) -> Path | None:
         """The downloaded .SAFE of a catalogue product, if any. The folder inside the zip
         can differ from the catalogue name in its last field (the 4-character product id),
@@ -60,7 +64,7 @@ class Workspace:
         """A .SAFE from: nothing (the only / newest one in data/), a path, a product name,
         or the index of a product in the last search (as printed by `sarfocus search`)."""
         if ref is None:
-            found = self.products()
+            found = self.raw_products()
             if not found:
                 raise FileNotFoundError(f"no .SAFE folder in {self.data}: `sarfocus search` then "
                                         "`sarfocus download N`, or try `sarfocus demo`")

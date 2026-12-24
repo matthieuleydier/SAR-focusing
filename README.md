@@ -46,6 +46,7 @@ uv run sarfocus download 3
 uv run sarfocus info                          # acquisition time, orbit, footprint, echoes
 uv run sarfocus decode                        # step 0 with its 7 figures
 uv run sarfocus focus --pols hh,hv            # focus your area (+5 %), one figure per step -> SLCs + full resolution pictures
+uv run sarfocus compare --download             # is it right? our Stripmap SLC against ESA's
 uv run sarfocus show outputs/<product>/slc_hh.npz   # IW / EW / WV: one file per beam, slc_vv_iw1.npz...
 ```
 
@@ -336,6 +337,41 @@ compression, one Vr per range for the whole block, no antenna pattern or radiome
 In the `--demo` scene the clutter is sparse, so the -60 dB range sidelobes of the bright points show up as
 faint horizontal lines; on a real, dense scene they are hidden.
 
+## Is it right? Our image against ESA's
+
+```bash
+uv run sarfocus compare --demo          # on a synthetic pair, no download
+uv run sarfocus compare --download      # the last product, already focused: finds and downloads ESA's SLC of the same acquisition
+uv run sarfocus compare 3 --pol hv --esa data/S1C_S1_SLC__1SDH_....SAFE      # or choose everything
+```
+
+ESA also turns the same raw data into an SLC. Both images come from the **same echoes**, so even the speckle
+must be identical, in amplitude *and* in phase: multiply one by the conjugate of the other and you
+should get one flat colour. It is an interferogram between two *processors*, and what is not flat is our error (or theirs).
+
+![Right, a wrong velocity, lost echoes](docs/img/08_how_to_read_comparison.png)
+
+| Figure (`compare_*_<pol>.png`) | The question |
+|--------|--------------|
+| `0_verdict` | Every test at a glance: good, to watch, wrong |
+| `1_position` | Is every pixel in the right place? Shift of 144 patches, to a small fraction of a pixel |
+| `2_images` | Both images, their coherence, their phase difference |
+| `3_speckle` | The same down to the single pixel |
+| `4_filters` | The difference between the two focusing filters: a parabola along Doppler is a wrong Vr, given in m/s |
+| `5_points` | How sharp are the brightest points? |
+| `6_orbit_doppler` | Our orbit and Doppler centroid against ESA's |
+
+The numbers are in `outputs/<product>/compare_<pol>.json`. What is *not* an error:
+
+- **A constant phase**: it disappears in any interferogram. We have -pi/4, from the azimuth FFT (stationary phase), which our filter does not compensate.
+- **~2.8 ms (~19 m) in azimuth**: ESA dates its lines half an echo travel time earlier than the packets do. The verdict removes it.
+- **A coherence below 1**: ESA keeps a narrower Doppler band and uses another window. The best possible value is
+  computed from the two spectra, and that is what ours is compared with.
+- **Wider points**: our Hamming window is gentler (lower sidelobes, wider peak); this is taken into account too.
+
+The limits between good / to watch / wrong are our own choices (`validate/compare.py`), not an ESA standard. Only Stripmap for now.
+`examples/06_read_the_comparison.py` makes the figure above. The code is in `src/sarfocus/validate/`.
+
 ## The other modes: IW, EW and WV
 
 `sarfocus focus` reads the mode in the packet headers and picks the algorithm:
@@ -407,6 +443,7 @@ src/sarfocus/
     app/             `sarfocus app`: local web page (map, dates, results, download, focus)
     catalog/         where + when: AOI parsing, Copernicus search and download, maps / timeline
     level0/          step 0: Level-0 packets -> raw echoes (+ manifest.safe: time, orbit, footprint)
+    validate/        `sarfocus compare`: our SLC against ESA's
     modes.py         the four acquisition modes: beams, timing, rotation, one-line explanations
     stripmap/        steps 1-6 on real data: orbit, Doppler, squinted Range-Doppler Algorithm, plots
     tops/            IW and EW: rotating beam, bursts, stitching, plots

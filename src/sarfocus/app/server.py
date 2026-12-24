@@ -156,7 +156,7 @@ class App:
     def api_state(self, _q):
         products, aoi, query = self.results()
         return {"workspace": str(self.ws.root), "data": str(self.ws.data),
-                "downloaded": [{"name": p.name, "slcs": self.slcs_of(p.name)} for p in self.ws.products()],
+                "downloaded": [{"name": p.name, "slcs": self.slcs_of(p.name)} for p in self.ws.raw_products()],
                 "credentials": self.credentials_known(),
                 "last_search": {"aoi": aoi.to_geojson() if aoi else None, "aoi_name": aoi.name if aoi else None,
                                 "query": query, "products": self.product_rows(products)},

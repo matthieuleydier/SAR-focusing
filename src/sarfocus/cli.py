@@ -9,6 +9,7 @@
     sarfocus focus --pols hh --count 8192                             # Stripmap: steps 1-6 -> SLC, with plots
     sarfocus focus --swaths iw1,iw2 --bursts 2                        # IW / EW / WV: which beams, how many bursts
     sarfocus show outputs/<product>/slc_hh.npz                        # amplitude + phase quick look
+    sarfocus compare --download                                       # our SLC against ESA's: position, phase, sharpness
     sarfocus demo --mode iw                                           # everything on a synthetic product
 
 `sarfocus <command> --help` explains every option.
@@ -118,7 +119,7 @@ def cmd_download(a, ws: Workspace):
 def cmd_info(a, ws: Workspace):
     from .level0 import Level0Product
     from .level0.manifest import describe, read_manifest
-    safes = [ws.find_product(a.product)] if a.product else ws.products()
+    safes = [ws.find_product(a.product)] if a.product else ws.raw_products()
     if not safes:
         raise SystemExit(f"nothing in {ws.data}")
     for safe in safes:
@@ -192,6 +193,48 @@ def cmd_show(a, ws: Workspace):
     out = Path(a.out) if a.out else Path(a.slc).with_name(Path(a.slc).stem + "_quicklook.png")
     plot_slc_file(slc, out, looks=(a.looks, 1) if a.looks else None)
     log.info(f"-> {out}")
+
+
+def cmd_compare(a, ws: Workspace):
+    from .validate.compare import compare_product, run_compare_demo
+    from .validate import esa
+    if a.demo:
+        run_compare_demo(ws, plots=not a.no_plots)
+        return
+    from .slc import SLC
+    safe = ws.find_product(a.product)
+    out = ws.output_dir(safe)
+    have = sorted(out.glob("slc_*.npz"))
+    pick = [p for p in have if p.stem == f"slc_{a.pol.lower()}"] if a.pol else have[:1]
+    if not pick:
+        raise SystemExit(f"no focused {a.pol.upper() if a.pol else 'image'} in {out}: `sarfocus focus` first")
+    ours = SLC.load(pick[0])
+    log.info(f"our image: {ours!r}")
+    if ours.meta.get("mode", "SM") != "SM":
+        raise SystemExit("only Stripmap can be compared for now")
+    if "azimuth_time_s" not in ours.meta:
+        raise SystemExit(f"{pick[0].name} was made by an old version: run `sarfocus focus` again")
+    if a.esa:
+        ref = Path(a.esa).expanduser()
+        ref = ref if ref.exists() else ws.find_product(a.esa)
+    else:
+        t_mid = ours.meta["azimuth_time_s"] + ours.shape[0] / 2 / ours.meta["prf_hz"]
+        name = esa.best_match(safe.name, [p.name for p in ws.products()], t_mid)
+        if name:
+            ref = ws.data / name
+        else:
+            p = esa.find_in_catalogue(safe.name, t_mid)
+            if p is None:
+                raise SystemExit("the catalogue has no SLC for this part of the acquisition")
+            if not a.download:
+                raise SystemExit(f"ESA's image is not in {ws.data} yet: {p.name}, {p.size_mb / 1e3:.1f} GB zipped. "
+                                 "Get it with `sarfocus compare --download`")
+            from .catalog import cdse
+            log.info(f"↓ {p.name}, {p.size_mb / 1e3:.1f} GB zipped")
+            if 2 * p.size_mb / 1e3 > cdse.disk_free_gb(ws.data):
+                raise SystemExit("not enough disk space")
+            ref = cdse.download(p, ws.data)
+    compare_product(ours, ref, raw_safe=safe, out_dir=out, plots=not a.no_plots)
 
 
 def cmd_demo(a, ws: Workspace):
@@ -294,6 +337,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("slc", help="outputs/<product>/slc_<pol>.npz")
     p.add_argument("--looks", type=int, help="azimuth looks for the amplitude (default: ~square ground pixels)")
     p.add_argument("--out", help="PNG path (default: next to the SLC)")
+
+    p = add("compare", cmd_compare, "check our Stripmap image against ESA's SLC of the same acquisition")
+    p.add_argument("product", nargs="?", help="the Level-0 product, already focused (default: newest in data/)")
+    p.add_argument("--pol", help="hh, hv, vv or vh (default: the first one focused)")
+    p.add_argument("--esa", metavar="SAFE", help="ESA's SLC product (default: the one of the same datatake in data/)")
+    p.add_argument("--download", action="store_true", help="download ESA's SLC if it is not in data/")
+    p.add_argument("--demo", action="store_true", help="try it on a synthetic pair (about a minute)")
+    p.add_argument("--no-plots", action="store_true", help="only the numbers")
 
     p = add("demo", cmd_demo, "decode + focus a synthetic product: no download needed")
     p.add_argument("--mode", default="sm", choices=["sm", "iw", "ew", "wv"], help="acquisition mode (default sm)")

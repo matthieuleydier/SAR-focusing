@@ -520,6 +520,13 @@ CAPTIONS = [
     ("focus_9_aoi", "Your area in the focused image, and a zoom at full resolution"),
     ("focus_9_dual", "Two polarisations, colour composite"),
     ("focus_9_vignettes", "The vignettes and their swell spectrum"),
+    ("compare_0", "Our image against ESA's: every test at a glance"),
+    ("compare_1", "Against ESA's: is every pixel in the right place?"),
+    ("compare_2", "Against ESA's: coherence and phase difference"),
+    ("compare_3", "Against ESA's: down to the single pixel"),
+    ("compare_4", "Against ESA's: the difference between the two filters"),
+    ("compare_5", "Against ESA's: how sharp is a point?"),
+    ("compare_6", "Against ESA's: orbit and Doppler centroid"),
     ("slc_", "Quick look of the SLC: amplitude and phase"),
 ]
 
