@@ -126,7 +126,7 @@ def focus_tops(product: Level0Product, pols, manifest: dict, clock, swaths=None,
                window=None) -> dict:
     """Focus an IW or EW product. Returns {"vv_iw1": SLC, ...}, one per polarisation and sub-swath.
     `window` (a geocode.RadarWindow): only the bursts, lines and columns of this area."""
-    from ..geocode import geolocation_grid
+    from ..geocode import geolocation_grid, tx_delay
     from ..stripmap import viz as sviz
     from . import viz
 
@@ -237,6 +237,8 @@ def focus_tops(product: Level0Product, pols, manifest: dict, clock, swaths=None,
 
             slc = _make_slc(image, prepared, product, manifest, mode, pol, name, range_window, azimuth_window,
                             t_grid + first_line * step, col0)
+            slc.meta["orbit"] = orbit.pvt_to_meta(pvt)
+            slc.meta["tx_delay_s"] = tx_delay(l0.headers, mine[0].packets)
             if window is not None:
                 slc.meta["aoi"] = window.meta()
             slc.meta["geolocation_grid"] = geolocation_grid(orb, slc.meta, slc.shape, window.height if window else 0.0)

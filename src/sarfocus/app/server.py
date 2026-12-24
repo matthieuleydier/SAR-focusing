@@ -17,6 +17,7 @@ Long jobs (download, focus) run in a background thread; the page polls their pro
     POST /api/download          {index} or {indexes: [...]}  -> {job}  (one after the other)
     POST /api/focus             {index | indexes | product, pols, count, swaths, bursts, plots,
                                  ring, radius_km, name, buffer, height} -> {job}; ring: focus this area only
+    POST /api/map               {index | product}  -> {job}: put an image already focused on the map
     POST /api/demo              {mode}             -> {job}: synthetic product, no download
     GET  /api/modes             what SM, IW, EW, WV are, for the explanations in the page
     GET  /api/jobs/<id>         {state, progress, message, log, result}
@@ -265,7 +266,7 @@ class App:
     def api_focus(self, b):
         """Focus one or several downloaded products, one after the other, in one job."""
         from ..catalog.terrain import terrain_for
-        from ..pipeline import focus_product, plot_slc_file
+        from ..pipeline import focus_product, map_product, plot_slc_file
         if b.get("product"):
             safes = [self.ws.find_product(b["product"])]
         else:
@@ -314,6 +315,11 @@ class App:
                     old.unlink()
                 for key in list(slcs)[:6]:                      # a few quick looks are enough
                     plot_slc_file(slcs[key], figs / f"slc_{key}_quicklook.png")
+                job.message = "putting the image on the map"
+                try:
+                    map_product(slcs, out, safe=safe, height=height, plots=options["plots"])
+                except (ValueError, OSError) as e:              # the focused image is there anyway
+                    log.warning(f"not put on the map: {e}")
                 results.append(self.focus_result(safe.name))
             if not results:
                 raise ValueError("no product could be focused: " + "; ".join(skipped))
@@ -326,7 +332,36 @@ class App:
     def focus_result(self, safe_name):
         figures = self.figures(safe_name)
         return {"product": safe_name, "figures": figures, "captions": self.captions(figures),
-                "viewers": self.viewers(safe_name), "slcs": self.slcs_of(safe_name)}
+                "viewers": self.viewers(safe_name), "slcs": self.slcs_of(safe_name), "map": self.map_of(safe_name)}
+
+    def map_of(self, safe_name) -> dict | None:
+        """The layers of the image on the map (map.json), and where their tiles are."""
+        d = self.ws.outputs / safe_name.removesuffix(".SAFE") / "map"
+        if not (d / "map.json").is_file():
+            return None
+        info = json.loads((d / "map.json").read_text(encoding="utf-8"))
+        # the version: after a new focusing, the browser must not show the old tiles
+        return {**info, "folder": "/files/" + urllib.parse.quote(d.relative_to(self.ws.outputs).as_posix()),
+                "version": int((d / "map.json").stat().st_mtime)}
+
+    def api_map(self, b):
+        """Put an image already focused on the map."""
+        from ..pipeline import map_product
+        if b.get("product"):
+            safe = self.ws.find_product(b["product"])
+        else:
+            products, *_ = self.results()
+            safe = self.ws.safe_for(products[self._indexes(b, products)[0]].name)
+        out = self.ws.output_dir(safe) if safe else None
+        files = sorted(out.glob("slc_*.npz")) if out else []
+        if not files:
+            raise FileNotFoundError("this product is not focused yet")
+        height = float(b["height"]) if b.get("height") not in (None, "") else None
+
+        def run(job):
+            map_product({p.stem.removeprefix("slc_"): p for p in files}, out, safe=safe, height=height)
+            return self.focus_result(safe.name)
+        return self.start_job("focus", f"{safe.name} on the map", run).to_dict()
 
     def api_demo(self, b):
         from ..pipeline import run_demo
@@ -361,7 +396,8 @@ class App:
 
     def api_figures(self, q):
         figures = self.figures(q["product"])
-        return {"figures": figures, "captions": self.captions(figures), "viewers": self.viewers(q["product"])}
+        return {"figures": figures, "captions": self.captions(figures), "viewers": self.viewers(q["product"]),
+                "map": self.map_of(q["product"])}
 
     def api_job(self, job_id):
         job = self.jobs.get(job_id)
@@ -377,7 +413,7 @@ def make_handler(app: App, port: int):
                   "/api/modes": app.api_modes}
     post_routes = {"/api/search": app.api_search, "/api/login": app.api_login, "/api/reset": app.api_reset,
                    "/api/download": app.api_download, "/api/focus": app.api_focus,
-                   "/api/demo": app.api_demo}
+                   "/api/demo": app.api_demo, "/api/map": app.api_map}
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "sarfocus"

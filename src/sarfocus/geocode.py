@@ -21,8 +21,9 @@ This is "backward" geocoding. The other way round (t, R) -> (lon, lat) is
 `stripmap.orbit.locate_target`; `geolocation_grid` uses it to tell, for a coarse grid of
 pixels of the image, where they are on the map.
 
-Precision: the packet time is used as the azimuth time, without correcting for the few
-milliseconds between the pulse and its echo (~20 m along track).
+Precision: to find an area, the packet time is used as the azimuth time, without correcting
+for the few milliseconds between the pulse and its echo (~20 m along track). To put the image
+on the map, mapping.py does correct it.
 """
 
 from __future__ import annotations
@@ -76,6 +77,14 @@ def ground_to_radar(orbit: Orbit, lon, lat, h=0.0, max_outside_s: float = 20.0):
     right = np.sum(d * np.cross(V, S), axis=1) > 0
     outside = (t <= lo) | (t >= hi)
     return np.where(outside, np.nan, t), np.linalg.norm(d, axis=1), right
+
+
+def tx_delay(headers: dict, packets) -> float:
+    """How long before the time written in a packet its pulse was transmitted [s].
+
+    The echo of a pulse comes back ~5 ms later; meanwhile the radar has sent about ten others
+    ("rank"). A packet is dated at the start of the listening interval: rank x PRI too late."""
+    return float(np.median(headers["rank"][packets] * headers["pri_s"][packets]))
 
 
 def doppler_history(orbit: Orbit, lon, lat, h, t) -> np.ndarray:

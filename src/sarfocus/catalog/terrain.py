@@ -8,11 +8,13 @@ near range by about  h * cos(incidence)  (~800 m of slant range for 1000 m of he
     terrain = terrain_for(aoi)              # downloads 1 to 4 small public tiles
     terrain = terrain_for(aoi, height=150)  # same height everywhere, no download
     terrain.at(lon, lat)                    # metres
+    terrain.smooth_at(lon, lat)             # the same, interpolated between the pixels of the tiles
 
 Tiles: "Terrain Tiles" on AWS open data (SRTM and other DEMs, PNG "terrarium" format:
 height = R * 256 + G + B / 256 - 32768). Only the numbers of the tiles are sent, no
 account needed. Heights are above the sea level (geoid), the orbit is relative to the
-ellipsoid: the difference (0 to 100 m) is ignored, it is well inside the 5 % buffer.
+ellipsoid: the difference (0 to 100 m) is ignored to find an area, it is well inside the
+5 % buffer. To put the image on the map it matters: see geoid.py and mapping.py.
 """
 
 from __future__ import annotations
@@ -21,9 +23,12 @@ import io
 import logging
 import math
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
+
+from ..net import with_retries
 
 log = logging.getLogger("sarfocus")
 URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
@@ -51,6 +56,16 @@ class Terrain:
         ny, nx = self.height.shape
         return self.height[np.clip((y - self.y0).astype(int), 0, ny - 1), np.clip((x - self.x0).astype(int), 0, nx - 1)]
 
+    def smooth_at(self, lon, lat) -> np.ndarray:
+        """Bilinear interpolation. Without it, a map finer than the tiles would show stairs."""
+        from scipy.ndimage import map_coordinates
+        lon, lat = np.broadcast_arrays(np.asarray(lon, float), np.asarray(lat, float))
+        if self.height.size == 1:
+            return self.at(lon, lat)
+        x, y = _mercator(lon, lat, self.zoom)                  # - 0.5: a height is that of the pixel centre
+        at = np.stack([y - self.y0 - 0.5, x - self.x0 - 0.5]).reshape(2, -1)
+        return map_coordinates(self.height, at, order=1, mode="nearest").reshape(lon.shape)
+
 
 def _mercator(lon, lat, zoom):
     n = TILE * 2**zoom
@@ -66,15 +81,20 @@ def _tile(z: int, x: int, y: int, timeout: float) -> np.ndarray:
     return rgb @ np.array([256.0, 1.0, 1 / 256]) - 32768.0
 
 
-def download_terrain(bounds, timeout: float = 15, max_tiles: int = 4) -> Terrain:
+def download_terrain(bounds, timeout: float = 15, max_tiles: int = 4, max_zoom: int = 12) -> Terrain:
     """Heights around (west, south, east, north), at the finest zoom that needs few tiles."""
     west, south, east, north = bounds
-    for z in range(12, -1, -1):
+    for z in range(max_zoom, -1, -1):
         x0, y0 = (int(v // TILE) for v in _mercator(west, north, z))
         x1, y1 = (int(v // TILE) for v in _mercator(east, south, z))
         if (x1 - x0 + 1) * (y1 - y0 + 1) <= max_tiles:
             break
-    h = np.vstack([np.hstack([_tile(z, x, y, timeout) for x in range(x0, x1 + 1)]) for y in range(y0, y1 + 1)])
+    todo = [(x, y) for y in range(y0, y1 + 1) for x in range(x0, x1 + 1)]
+    host = URL.split("/")[2]
+    with ThreadPoolExecutor(8) as pool:                        # many small files: 8 at a time
+        got = list(pool.map(lambda p: with_retries(lambda: _tile(z, *p, timeout), host), todo))
+    nx = x1 - x0 + 1
+    h = np.vstack([np.hstack(got[k:k + nx]) for k in range(0, len(got), nx)])
     return Terrain(np.maximum(h, 0), z, x0 * TILE, y0 * TILE, "AWS Terrain Tiles")    # sea bed -> sea surface
 
 
