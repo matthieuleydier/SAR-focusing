@@ -254,7 +254,8 @@ uv run sarfocus ifg 0 --open                  # pair number 0 of that list (or t
 
 The phase of one image looks like noise. Two images of the same place, taken from almost the same point of the sky, have
 the *same* noise: subtract the phases, and a difference of distances is left. One colour cycle ("fringe") = half a wavelength = 2.8 cm.
-Phases are drawn in red and blue: white = 0, red = longer path, blue = shorter. Half a turn on either side is the same angle, so both ends meet in the same dark colour.
+Phases are drawn in *jet*: green = 0, red = longer path, blue = shorter. +π (red) and -π (blue) are the same angle: a line where red touches blue is not a
+cliff, only the start of another turn.
 
 ![One phase is noise, the difference of two is not](docs/img/12_ifg_why.png)
 

@@ -48,7 +48,7 @@
   <label>hide where coherence &lt; <b id="lim-v"></b><input id="lim" type="range" min="0" max="0.95" step="0.05" value="0.3"></label>
   <label><input id="shade" type="checkbox" checked>brightness = amplitude</label>
   <label>compare with <select id="other"></select></label>
-  <label>colours <select id="lut"><option value="redblue">red-blue</option><option value="hsv">rainbow</option></select></label>
+  <label>colours <select id="lut"><option value="jet">jet</option><option value="hsv">rainbow</option></select></label>
   <button id="fit">Whole image</button>
 </footer>
 <script>
@@ -67,7 +67,7 @@ if (air) STEPS.splice(5, 0, ['corrected', '5 · Altitude trend removed', `Air sl
   `The phase changed by ${(1000 * air.slope).toFixed(1)} rad per 1000 m of altitude: refractive index ${air.dn < 0 ? '−' : '+'}${Math.abs(air.dn).toFixed(1)} ± ${air.dn_error.toFixed(1)} millionths between the two dates. ` +
   (air.clear ? 'Subtracted here. Left: turbulence, movement, errors.' : `But the altitude explains only ${Math.round(100 * air.explained)} % of the phase, or the slope is within its uncertainty: NOT reliable, prefer step 4.`)]);
 const PHASE = new Set(['raw', 'flattened', 'residual', 'filtered', 'corrected']);
-const s = { step: 'filtered', other: '', geo: I.views.map ? 'map' : 'radar', lim: 0.3, shade: true, lut: 'redblue', cut: 0.5 };
+const s = { step: 'filtered', other: '', geo: I.views.map ? 'map' : 'radar', lim: 0.3, shade: true, lut: 'jet', cut: 0.5 };
 const px = {};                                             // geometry -> layer -> Uint8Array
 let view = null, pics = {};                                // {k: screen pixels per image pixel, x, y: position of its corner}
 

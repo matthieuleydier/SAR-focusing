@@ -1,7 +1,7 @@
 """Plots for every step of real-data focusing.
 
 Conventions (same as the rest of the project): amplitude in grey dB, phase
-with the cyclic red-blue map (colors.py), one accent colour for curves.
+with jet (colors.py), one accent colour for curves.
 """
 
 from __future__ import annotations

@@ -142,11 +142,3 @@ def test_the_uncertainty_is_honest():
             t = at.fit_height_trend(ifg_of(-K * 4.0 * (per_h * h + per_r * r) + at.phase_per_metre(16.0, LAM, 35) * h + rough, h, seed=k), say=lambda _: None)
             pulls.append((t.dn - 16) / t.dn_error)
     assert np.abs(pulls).max() < 3.5 and 0.4 < np.sqrt(np.mean(np.square(pulls))) < 1.6
-
-
-def test_both_ends_of_the_phase_colours_meet():
-    from matplotlib import colormaps
-    from sarfocus.colors import PHASE_CMAP
-    c = colormaps[PHASE_CMAP]
-    assert np.allclose(c(0.0), c(1.0), atol=0.02)
-    assert c(0.25)[2] > c(0.25)[0] + 0.3 and c(0.75)[0] > c(0.75)[2] + 0.3          # blue under 0, red above

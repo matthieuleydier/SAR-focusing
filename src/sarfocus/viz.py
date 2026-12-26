@@ -1,4 +1,4 @@
-"""Plots for every focusing step. Amplitude in grey (dB), phase with a cyclic map."""
+"""Plots for every focusing step. Amplitude in grey (dB), phase in jet (colors.py)."""
 
 import numpy as np
 import matplotlib.pyplot as plt

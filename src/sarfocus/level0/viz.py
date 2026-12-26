@@ -1,7 +1,7 @@
 """Plots for the Level-0 decoding step: look inside a packet, follow the headers
 along the acquisition, see the FDBAQ choices, the raw echoes and their spectra.
 
-Same conventions as sarfocus.viz: amplitude in grey dB, phase in cyclic red-blue (colors.py).
+Same conventions as sarfocus.viz: amplitude in grey dB, phase in jet (colors.py).
 """
 
 import numpy as np

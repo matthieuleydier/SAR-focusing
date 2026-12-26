@@ -121,7 +121,7 @@ def export(ifg: Interferogram, folder, mapped: dict | None = None, corrected=Non
         e, s = mapped["grid"].lonlat(r1 - 0.5, c1 - 0.5)
         info["bounds"] = [float(w), float(s), float(e), float(n)]
     (folder / "ifg.json").write_text(json.dumps(info), encoding="utf-8")
-    lut = {k: (colormaps[c](np.arange(255) / 254)[:, :3] * 255).round().astype(int).tolist() for k, c in (("redblue", PHASE_CMAP), ("hsv", "hsv"))}
+    lut = {k: (colormaps[c](np.arange(255) / 254)[:, :3] * 255).round().astype(int).tolist() for k, c in (("jet", PHASE_CMAP), ("hsv", "hsv"))}
     data = json.dumps({**info, "views": views, "lut": lut}).replace("<", "\\u003c")
     page = folder / "index.html"
     page.write_text((STATIC / "interferogram.html").read_text(encoding="utf-8").replace("__INFO__", data), encoding="utf-8")

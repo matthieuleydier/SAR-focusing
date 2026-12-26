@@ -1,4 +1,4 @@
-"""Figures of the interferogram: one question per figure. Phase always in cyclic red-blue (colors.py), one colour cycle = one fringe."""
+"""Figures of the interferogram: one question per figure. Phase always in jet (colors.py), one colour cycle = one fringe."""
 
 from __future__ import annotations
 

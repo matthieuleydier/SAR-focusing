@@ -94,7 +94,7 @@ The README has the [full layout](README.md#layout). To find your way:
 - **Coordinates**: a point typed by the user is `lat,lon`; a box and everything inside the code is `lon, lat`.
 - **`SLC.meta` travels with the image** (`slc.py`): add what later steps need there, and keep older `.npz` files readable.
 - **Memory**: a Stripmap block is about 8000 x 25000 samples. Work in chunks and in single precision, as `stripmap/rda.py` does.
-- **Figures**: amplitude in grey dB, phase in red-blue (asked by the owner), cyclic so that ±π makes no false border (`colors.py`), titles that say what to look at. Names follow the step
+- **Figures**: amplitude in grey dB, phase in `jet` (`colors.py`, asked by the owner: don't change it; its red-to-blue line at ±π is a wrap, not a cliff), titles that say what to look at. Names follow the step
   (`l0_*`, `focus_*`, `map_*`, `ifg_*`, `compare_*`); `--no-plots` must keep working.
 
 ## What is proven, and what is not
