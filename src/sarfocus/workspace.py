@@ -6,6 +6,7 @@
             figures/                one PNG per step (pedagogic plots)
             raw_<pol>_<first>_<count>.npz   decoded echoes (`sarfocus decode`)
             slc_<pol>.npz           focused SLC + metadata (`sarfocus focus`), see sarfocus.slc.SLC
+        outputs/interferograms/<date>_<date>_<pol>.../   one folder per pair (`sarfocus ifg`): viewer, figures, ifg.npz
         outputs/search/             maps and timeline of the last search
 """
 
@@ -59,6 +60,14 @@ class Workspace:
         d = self.outputs / Path(safe).name.removesuffix(".SAFE")
         (d / "figures").mkdir(parents=True, exist_ok=True)
         return d
+
+    def pair_dir(self, a: str, b: str, pol: str) -> Path:
+        """Where the interferogram of two products goes. Their names are long: satellite, date and the last field are enough."""
+        def short(name):
+            p = name.removesuffix(".SAFE").split("_")
+            days = [q for q in p if len(q) == 15 and q[8] == "T" and q[:8].isdigit()]
+            return "_".join([p[0], days[0], p[-1]]) if days else name.removeprefix("S1X_")
+        return self.outputs / "interferograms" / f"{short(a)}__{short(b)}__{pol}"
 
     def find_product(self, ref: str | None = None) -> Path:
         """A .SAFE from: nothing (the only / newest one in data/), a path, a product name,

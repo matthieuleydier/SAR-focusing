@@ -50,7 +50,7 @@ def predict(meta: dict, esa) -> Mapping:
 
 
 # ----------------------------------------------------------------------------- resampling
-def _sinc_weights(x: np.ndarray):
+def sinc_weights(x: np.ndarray):
     """Positions x -> (first sample to read, (n, TAPS) weights) of a Kaiser-windowed sinc."""
     base = np.floor(x).astype(np.int64) - TAPS // 2 + 1
     d = x[:, None] - (base[:, None] + np.arange(TAPS))
@@ -66,8 +66,8 @@ def esa_on_our_grid(esa, m: Mapping, i0: int, j0: int, n: int, k: int, fdc_cycle
     i, j = i0 + np.arange(n), j0 + np.arange(k)
     p, _ = m(i, j0 + k / 2)
     _, q = m(i0 + n / 2, j)
-    bp, wp = _sinc_weights(p)
-    bq, wq = _sinc_weights(q)
+    bp, wp = sinc_weights(p)
+    bq, wq = sinc_weights(q)
     r0, r1, c0, c1 = bp.min(), bp.max() + TAPS, bq.min(), bq.max() + TAPS
     a, b = max(0, r0), min(esa.shape[0], r1)
     c, d = max(0, c0), min(esa.shape[1], c1)
@@ -132,7 +132,7 @@ def coarse_shift(ours, esa, m: Mapping, block: int = 8, search=((512, 512), (409
     return best
 
 
-def _correlation_peak(x, y, search: int, up: int = 32):
+def correlation_peak(x, y, search: int, up: int = 32):
     """Shift (di, dj) of y with respect to x (same size, complex), and the coherence there.
     The correlation is computed for whole pixels, then finely around its peak."""
     n, k = x.shape
@@ -184,7 +184,7 @@ def align(ours, esa, m: Mapping, fdc_cycles, patches: int = 12, size: int = 128)
                 ramp = np.exp(-2j * np.pi * f * np.arange(size))[:, None]
                 x = np.asarray(ours[a:a + size, b:b + size]) * ramp
                 y = esa_on_our_grid(esa, now, a, b, size, size, f) * ramp
-                di, dj, c = _correlation_peak(x, y, search)
+                di, dj, c = correlation_peak(x, y, search)
                 out.append((a + size / 2, b + size / 2, di * now.row[1], dj * now.col[2], c))
         o = np.array(out).T
         used = o[4] > max(0.3, 0.6 * np.percentile(o[4], 90))

@@ -17,6 +17,7 @@ segmentation, ...) can use it without re-reading the Level-0 product:
 from __future__ import annotations
 
 import json
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -130,10 +131,28 @@ class SLC:
         z = np.load(path)
         return cls(z["data"], json.loads(str(z["meta"])))
 
+    @staticmethod
+    def peek(path) -> "SLCHeader":
+        """Metadata and size only, without reading the image (1 GB for a Stripmap block)."""
+        with zipfile.ZipFile(path) as z:
+            with z.open("data.npy") as f:
+                version = np.lib.format.read_magic(f)
+                read = np.lib.format.read_array_header_1_0 if version == (1, 0) else np.lib.format.read_array_header_2_0
+                shape = read(f)[0]
+        with np.load(path) as z:
+            return SLCHeader(tuple(shape), json.loads(str(z["meta"])))
+
     def __repr__(self):
         m = self.meta
         return (f"SLC({self.pol.upper()}, {self.shape[0]} x {self.shape[1]}, "
                 f"{m.get('product', '?')}, looks {m.get('looks', [1, 1])})")
+
+
+@dataclass
+class SLCHeader:
+    """What `SLC.peek` returns: enough to know where and when an image was taken."""
+    shape: tuple
+    meta: dict
 
 
 def _json_default(o):

@@ -434,6 +434,7 @@ def focus_stripmap(product: Level0Product, pols, manifest: dict, clock, first=No
             "doppler_centroid_hz": [float(np.min(g.fdc)), float(np.max(g.fdc))],
             "v_eff_m_s": [float(geo.v_eff.min()), float(geo.v_eff.max())],
             "range_window": range_window, "azimuth_window": azimuth_window, "looks": [1, 1],
+            "range_bandwidth_hz": float(np.median(h["bandwidth_hz"])),
             "orbit": orbit.pvt_to_meta(pvt), "tx_delay_s": tx_delay(l0.headers, l0.echo_index() if packet_index is None else packet_index),
             **manifest, **(extra_meta or {}),
         }
@@ -555,6 +556,59 @@ def run_map_demo(ws, plots: bool = True) -> Path:
     return out
 
 
+def interfere_products(ref, sec, out_dir, height: float | None = None, plots: bool = True, terrain=None, keep_ramp: bool = False):
+    """Two focused images of the same place (SLC, or path of their .npz) -> their interferogram.
+    Writes in out_dir: index.html (the viewer), ifg.npz, fringes.png, ifg.json, and with plots=True figures/ifg_*.png.
+    `height`: same height everywhere, no terrain download."""
+    from .features import interferogram, interferogram_export, interferogram_viz
+    from .mapping import map_bounds, terrain_for_map
+    clock = _Clock()
+    ref, sec = (s if isinstance(s, SLC) else SLC.load(s) for s in (ref, sec))
+    out_dir = Path(out_dir)
+    fig = out_dir / "figures"
+    fig.mkdir(parents=True, exist_ok=True)
+    for old in fig.glob("ifg_*.png"):
+        old.unlink()
+    clock(f"first image: {ref!r}")
+    clock(f"second image: {sec!r}")
+    grids = interferogram.check_pair(ref, sec)
+    terrain = terrain or terrain_for_map(map_bounds(grids[0]), height)
+    clock(f"terrain {terrain.source}, {terrain.height.min():.0f} to {terrain.height.max():.0f} m above the sea")
+    ifg = interferogram.make_interferogram(ref, sec, terrain, keep_ramp=keep_ramp, grids=grids, say=clock)
+    mapped = interferogram_export.on_the_map(ifg, grids[0], terrain)
+    if plots:
+        _save(interferogram_viz.plot_baselines(ifg), fig / "ifg_1_baselines.png")
+        _save(interferogram_viz.plot_coregistration(ifg), fig / "ifg_2_coregistration.png")
+        _save(interferogram_viz.plot_why(ifg, ref, interferogram.aligner(ifg, grids, sec)), fig / "ifg_3_why.png")
+        _save(interferogram_viz.plot_flat_earth(ifg), fig / "ifg_4_flat_earth.png")
+        _save(interferogram_viz.plot_relief(ifg), fig / "ifg_5_relief.png")
+        _save(interferogram_viz.plot_coherence(ifg), fig / "ifg_6_coherence.png")
+        _save(interferogram_viz.plot_result(ifg, mapped), fig / "ifg_7_result.png")
+        clock(f"figures in {fig}")
+    page = interferogram_export.export(ifg, out_dir, mapped)
+    clock(f"done, to open in a browser: {page}")
+    return ifg
+
+
+def run_ifg_demo(ws, bn: float = 150.0, days: float = 12.0, plots: bool = True) -> Path:
+    """`sarfocus ifg --demo`: two passes over Ischia, simulated from its terrain. The first image is always the
+    same, so several demos can be compared (other Bn, other Bt). Returns the folder of the interferogram."""
+    from .features.pair_demo import demo_terrain, simulate_pair
+    ref_path = ws.outputs / "S1X_DEMO_IFG_REF" / "slc_hh.npz"
+    terrain = demo_terrain()
+    first = SLC.load(ref_path) if ref_path.exists() else None
+    if first is not None and first.meta.get("demo_terrain") != terrain.source:
+        first = None                                 # made with (or without) the internet, unlike today
+    log.info(f"simulating two passes over Ischia, {bn:g} m and {days:g} days apart (about half a minute)...")
+    ref, sec, terrain, _ = simulate_pair(bn, days, terrain=terrain, first=first)
+    if first is None:
+        ref.save(ref_path)
+    path = sec.save(ws.outputs / sec.meta["product"] / "slc_hh.npz")
+    out = ws.pair_dir("S1X_DEMO_IFG_REF", path.parent.name, "hh")
+    interfere_products(ref, sec, out, terrain=terrain, plots=plots)
+    return out
+
+
 def run_demo(ws, mode: str = "sm", size: int = 4096, clutter: int = 400, bursts: int = 2, plots: bool = True) -> Path:
     """Write a synthetic product of the given mode in ws.data (once), decode it, focus it.
     Returns the output folder."""
@@ -615,6 +669,13 @@ CAPTIONS = [
     ("map_4", "On the map, 4: before, after, and what the relief hides"),
     ("map_5", "On the map, 5: is it in the right place?"),
     ("map_6", "On the map, 6: what do we gain by zooming in?"),
+    ("ifg_1", "Interferogram, 1: Bn and Bt, how far apart were the two passes?"),
+    ("ifg_2", "Interferogram, 2: do both images show the same ground in each pixel?"),
+    ("ifg_3", "Interferogram, 3: one phase is noise, the difference of two is not"),
+    ("ifg_4", "Interferogram, 4: removing the fringes of a flat earth"),
+    ("ifg_5", "Interferogram, 5: are the fringes really the relief?"),
+    ("ifg_6", "Interferogram, 6: where can the phase be trusted?"),
+    ("ifg_7", "Interferogram, 7: the result, north up"),
     ("compare_0", "Our image against ESA's: every test at a glance"),
     ("compare_1", "Against ESA's: is every pixel in the right place?"),
     ("compare_2", "Against ESA's: coherence and phase difference"),

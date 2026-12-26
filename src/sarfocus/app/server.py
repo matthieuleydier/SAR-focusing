@@ -18,6 +18,9 @@ Long jobs (download, focus) run in a background thread; the page polls their pro
     POST /api/focus             {index | indexes | product, pols, count, swaths, bursts, plots,
                                  ring, radius_km, name, buffer, height} -> {job}; ring: focus this area only
     POST /api/map               {index | product}  -> {job}: put an image already focused on the map
+    GET  /api/pairs             focused images that can interfere (Bn, Bt), and the interferograms already made
+    POST /api/ifg               {a, b, pol, height} -> {job}: interferogram of two focused products
+    POST /api/ifg_demo          {bn, days}         -> {job}: two simulated passes, no download
     POST /api/demo              {mode}             -> {job}: synthetic product, no download
     GET  /api/modes             what SM, IW, EW, WV are, for the explanations in the page
     GET  /api/jobs/<id>         {state, progress, message, log, result}
@@ -377,6 +380,50 @@ class App:
         # same kind as a real focusing: one at a time, both use all the processor cores
         return self.start_job("focus", f"{mode} demo", run).to_dict()
 
+    # ------------------------------------------------------------------ interferograms
+    def ifg_result(self, folder: Path) -> dict:
+        """What the page needs to show one interferogram."""
+        url = "/files/" + urllib.parse.quote(folder.relative_to(self.ws.outputs).as_posix())
+        version = int((folder / "ifg.json").stat().st_mtime)
+        figures = [f"{url}/figures/{f.name}?v={version}" for f in sorted((folder / "figures").glob("ifg_*.png"))]
+        from ..pipeline import caption
+        return {**json.loads((folder / "ifg.json").read_text(encoding="utf-8")), "name": folder.name, "viewer": f"{url}/index.html?v={version}",
+                "fringes": f"{url}/fringes.png?v={version}", "figures": figures,
+                "captions": {f: caption(f.rsplit("/", 1)[1]) for f in figures}}
+
+    def api_pairs(self, _q):
+        from ..features.pairs import find_pairs
+        made = sorted(self.ws.outputs.glob("interferograms/*/ifg.json"), key=lambda f: -f.stat().st_mtime)
+        return {"groups": find_pairs(self.ws), "made": [self.ifg_result(f.parent) for f in made]}
+
+    def api_ifg(self, b):
+        from ..features.pairs import focused_images
+        from ..pipeline import interfere_products
+        images = {im["product"]: im for im in focused_images(self.ws)}
+        missing = [n for n in (b["a"], b["b"]) if n not in images]
+        if missing:
+            raise FileNotFoundError(f"{missing[0]} is not a focused Stripmap image: focus it first")
+        a, c = images[b["a"]], images[b["b"]]
+        pols = sorted(set(a["files"]) & set(c["files"]))
+        pol = (b.get("pol") or (pols[0] if pols else "")).lower()
+        if pol not in pols:
+            raise ValueError(f"both images need the same polarisation; in common: {', '.join(pols) or 'none'}")
+        height = float(b["height"]) if b.get("height") not in (None, "") else None
+        out = self.ws.pair_dir(a["product"], c["product"], pol)
+
+        def run(job):
+            interfere_products(a["files"][pol], c["files"][pol], out, height=height)
+            return self.ifg_result(out)
+        # same kind as a focusing: one at a time, both use all the processor cores
+        return self.start_job("focus", f"interferogram {a['date']} / {c['date']}", run).to_dict()
+
+    def api_ifg_demo(self, b):
+        from ..pipeline import run_ifg_demo
+        bn, days = float(b.get("bn") or 0), float(b.get("days") or 0)
+        if abs(bn) > 5000 or not 0 < days <= 3650:
+            raise ValueError("choose a Bn under 5000 m, and between 1 and 3650 days")
+        return self.start_job("focus", "simulated interferogram", lambda job: self.ifg_result(run_ifg_demo(self.ws, bn, days))).to_dict()
+
     def api_modes(self, _q):
         return {"modes": describe_modes()}
 
@@ -414,10 +461,11 @@ class App:
 def make_handler(app: App, port: int):
     allowed_origins = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
     get_routes = {"/api/state": app.api_state, "/api/geocode": app.api_geocode, "/api/figures": app.api_figures,
-                  "/api/modes": app.api_modes}
+                  "/api/modes": app.api_modes, "/api/pairs": app.api_pairs}
     post_routes = {"/api/search": app.api_search, "/api/login": app.api_login, "/api/reset": app.api_reset,
                    "/api/download": app.api_download, "/api/focus": app.api_focus,
-                   "/api/demo": app.api_demo, "/api/map": app.api_map}
+                   "/api/demo": app.api_demo, "/api/map": app.api_map,
+                   "/api/ifg": app.api_ifg, "/api/ifg_demo": app.api_ifg_demo}
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "sarfocus"

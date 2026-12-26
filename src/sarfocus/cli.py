@@ -10,6 +10,8 @@
     sarfocus focus --swaths iw1,iw2 --bursts 2                        # IW / EW / WV: which beams, how many bursts
     sarfocus show outputs/<product>/slc_hh.npz                        # amplitude + phase quick look
     sarfocus map --open                                               # the focused image on a map, north up
+    sarfocus pairs                                                    # which images can interfere? Bn and Bt of each pair
+    sarfocus ifg --demo --open                                        # an interferogram: relief and movement, step by step
     sarfocus compare --download                                       # our SLC against ESA's: position, phase, sharpness
     sarfocus demo --mode iw                                           # everything on a synthetic product
 
@@ -284,6 +286,80 @@ def cmd_compare(a, ws: Workspace):
     compare_product(ours, ref, raw_safe=safe, out_dir=out, plots=not a.no_plots)
 
 
+def _pair_table(groups) -> list[dict]:
+    """Every possible pair, numbered from 0 as `sarfocus pairs` prints them."""
+    return [p for g in groups for p in g["pairs"]]
+
+
+def cmd_pairs(a, ws: Workspace):
+    from .features.pairs import find_pairs
+    groups = find_pairs(ws)
+    if not groups:
+        raise SystemExit(f"no focused Stripmap image in {ws.outputs}: `sarfocus focus` two dates of the same relative orbit first, "
+                         "or try `sarfocus ifg --demo`")
+    n = 0
+    for g in groups:
+        log.info(f"\n{g['name']}: {len(g['images'])} image(s), {', '.join(i['date'] for i in g['images'])}")
+        if not g["pairs"]:
+            log.info("  no pair: two dates of this orbit, focused on the same area, are needed")
+            continue
+        log.info("  #   dates                       Bt (days)   Bn (m)   1 fringe =   common ground   pol")
+        for p in g["pairs"]:
+            ha = f"{p['height_of_ambiguity']:.0f} m" if p["height_of_ambiguity"] else "-"
+            log.info(f"{n:3d}   {p['date_a']} -> {p['date_b']}   {p['bt_days']:8.1f} {p['bn']:+9.0f}   {ha:>9s}   {100 * p['overlap']:10.0f} %   "
+                     + ",".join(p["pols"]))
+            n += 1
+    if n and not a.no_plots:
+        from .features.interferogram_viz import plot_network
+        from .pipeline import _save
+        folder = ws.outputs / "interferograms"
+        folder.mkdir(parents=True, exist_ok=True)
+        for old in folder.glob("pairs_*.png"):
+            old.unlink()
+        for k, g in enumerate(g for g in groups if g["pairs"]):
+            _save(plot_network(g), folder / f"pairs_{k}.png")
+        log.info(f"\nthe same as a figure: {folder / 'pairs_*.png'}")
+    if n:
+        log.info("next: `sarfocus ifg N` (N = number in the first column)")
+
+
+def cmd_ifg(a, ws: Workspace):
+    from .pipeline import interfere_products, run_ifg_demo
+    if a.demo:
+        out = run_ifg_demo(ws, a.bn, a.days, plots=not a.no_plots)
+    else:
+        from .features.pairs import find_pairs, focused_images
+        if len(a.pair) == 2:
+            names = [ws.find_product(r).name.removesuffix(".SAFE") if not (ws.outputs / r).is_dir() else r for r in a.pair]
+            images = {im["product"]: im for im in focused_images(ws)}
+            for name in names:
+                if name not in images:
+                    raise SystemExit(f"{name} is not a focused Stripmap image: `sarfocus focus` it first")
+            images = [images[name] for name in names]
+            pols = sorted(set(images[0]["files"]) & set(images[1]["files"]))
+        else:
+            pairs = _pair_table(find_pairs(ws))
+            if not pairs:
+                raise SystemExit("no possible pair yet: focus the same area in two dates of the same relative orbit (`sarfocus pairs` "
+                                 "shows what you have), or try `sarfocus ifg --demo`")
+            if not a.pair and len(pairs) > 1:
+                raise SystemExit(f"{len(pairs)} pairs are possible: choose one of `sarfocus pairs`, then `sarfocus ifg N`")
+            if a.pair and not (a.pair[0].isdigit() and int(a.pair[0]) < len(pairs)):
+                raise SystemExit(f"no pair {a.pair[0]!r}: `sarfocus pairs` gives the numbers, 0 to {len(pairs) - 1}")
+            p = pairs[int(a.pair[0]) if a.pair else 0]
+            images = {im["product"]: im for im in focused_images(ws)}
+            images, pols = [images[p["a"]], images[p["b"]]], p["pols"]
+        pol = a.pol.lower() if a.pol else (pols[0] if pols else None)
+        if pol not in pols:
+            raise SystemExit(f"both images need the same polarisation; in common: {', '.join(pols) or 'none'}")
+        out = ws.pair_dir(images[0]["product"], images[1]["product"], pol)
+        interfere_products(images[0]["files"][pol], images[1]["files"][pol], out, height=a.height, plots=not a.no_plots, keep_ramp=a.keep_ramp)
+    if not a.no_plots:
+        log.info(f"figures: {out / 'figures' / 'ifg_*.png'}")
+    if a.open:
+        webbrowser.open((out / "index.html").as_uri())
+
+
 def cmd_demo(a, ws: Workspace):
     from .pipeline import run_demo
     out = run_demo(ws, a.mode, size=a.size, clutter=a.clutter, bursts=a.bursts, plots=not a.no_plots)
@@ -395,6 +471,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--demo", action="store_true", help="try it on a simulated image of a real island")
     p.add_argument("--no-plots", action="store_true", help="only the map, without the pedagogic figures")
 
+    p = add("pairs", cmd_pairs, "which focused images can make an interferogram? Bn and Bt of every pair")
+    p.add_argument("--no-plots", action="store_true", help="only the table")
+
+    p = add("ifg", cmd_ifg, "make the interferogram of two focused Stripmap images of the same orbit and place")
+    p.add_argument("pair", nargs="*", metavar="N | A B", help="number of a pair (see `sarfocus pairs`), or two products: path, name or "
+                   "search number (default: the only possible pair)")
+    p.add_argument("--pol", help="hh, hv, vv or vh (default: the first one in common)")
+    p.add_argument("--height", type=float, help="same height everywhere, in m above the sea (default: terrain downloaded)")
+    p.add_argument("--keep-ramp", action="store_true", help="keep the few parallel fringes left by the errors of the orbits")
+    p.add_argument("--open", action="store_true", help="open the viewer in the browser")
+    p.add_argument("--demo", action="store_true", help="try it on two simulated passes over a real island")
+    p.add_argument("--bn", type=float, default=150, help="demo: normal baseline in m (default 150)")
+    p.add_argument("--days", type=float, default=12, help="demo: days between the two passes (default 12)")
+    p.add_argument("--no-plots", action="store_true", help="only the viewer, without the pedagogic figures")
+
     p = add("compare", cmd_compare, "check our Stripmap image against ESA's SLC of the same acquisition")
     p.add_argument("product", nargs="?", help="the Level-0 product, already focused (default: the newest Stripmap one)")
     p.add_argument("--pol", help="hh, hv, vv or vh (default: the first one focused)")
@@ -413,7 +504,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
-    a = build_parser().parse_args(argv)
+    parser = build_parser()
+    a = parser.parse_args(argv)
+    if a.cmd == "ifg" and len(a.pair) > 2:
+        parser.error("ifg: two products at most")
     logging.basicConfig(level=logging.WARNING if a.quiet else (logging.DEBUG if a.verbose else logging.INFO),
                         format="%(message)s", stream=sys.stdout, force=True)
     logging.getLogger("matplotlib").setLevel(logging.WARNING)
