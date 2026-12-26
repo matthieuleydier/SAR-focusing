@@ -65,7 +65,7 @@ const STEPS = [
 const air = I.atmosphere;
 if (air) STEPS.splice(5, 0, ['corrected', '5 · Altitude trend removed', `Air slows the wave, and a summit has less air above it than a valley. ` +
   `The phase changed by ${(1000 * air.slope).toFixed(1)} rad per 1000 m of altitude: refractive index ${air.dn < 0 ? '−' : '+'}${Math.abs(air.dn).toFixed(1)} ± ${air.dn_error.toFixed(1)} millionths between the two dates. ` +
-  (air.clear ? 'Subtracted here. Left: turbulence, movement, errors.' : `But the altitude explains only ${Math.round(100 * air.explained)} % of the phase, or the slope is within its uncertainty: NOT reliable, prefer step 4.`)]);
+  (air.clear ? 'Subtracted here. Left: turbulence, movement, errors.' : `But this helps in only ${Math.round(100 * air.vote)} % of the image, or is within its uncertainty: NOT reliable, prefer step 4.`)]);
 const PHASE = new Set(['raw', 'flattened', 'residual', 'filtered', 'corrected']);
 const s = { step: 'filtered', other: '', geo: I.views.map ? 'map' : 'radar', lim: 0.3, shade: true, lut: 'jet', cut: 0.5 };
 const px = {};                                             // geometry -> layer -> Uint8Array

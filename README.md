@@ -325,8 +325,10 @@ mostly), the phase follows the altitude, even where nothing moved:
 
 ![Before, model, after](docs/img/17_air_altitude.jpg)
 
-A straight line through the cloud (altitude, phase) removes that part. It also tells something about the air: from one altitude to the next, the
-only difference is the slice of air in between, so **the slope of the phase at an altitude is the change of the refractive index at this altitude**:
+The phase is wrapped and turbulence bends it from one side of the image to the other, so no line is fitted through the whole image: each pixel is compared
+with its neighbours, within ~2 km. Every slope is tried, and the one that makes neighbours agree best is kept (bottom right). It tells something about the
+air: from one altitude to the next, the only difference is the slice of air in between, so **the slope of the phase at an altitude is the change of the
+refractive index at this altitude**:
 
 `d(phase)/dh = -4π/λ × 10⁻⁶ / cos(incidence) × ΔN`, with n = 1 + N/10⁶
 
@@ -334,13 +336,13 @@ only difference is the slice of air in between, so **the slope of the phase at a
 
 - ΔN is the *difference* between the two dates, not the index itself (N is about 300 at sea level). ΔN = +10 over 1000 m = 1.2 cm of path.
 - What stays is the turbulence, which does not follow the altitude: that needs a weather model or a stack of images.
-- **A trap**: a movement that grows with altitude looks the same. `sarfocus ifg --demo` (Ischia) has no air, only a summit that rises, and the line still
-  finds ΔN ≈ +11. But it explains only a small share of the phase: under 25 %, the log and the figures say *not reliable*.
+- **When not to believe it**: a movement that grows with altitude looks the same. `sarfocus ifg --demo` (Ischia) has no air, only a summit that rises: a slope
+  comes out, but it helps in less than half of the image. The log and the figures then say *not reliable* (limit: 65 % of 25 blocks, our choice).
 - 1 m of error on Bn makes a false ΔN of ~1.7. It would also tilt the image from near to far range: this tilt is measured, and its ΔN is
   given, and subtracted when the tilt is more than half a fringe.
-- **The uncertainty** is what turbulence can pretend: random turbulences as strong as what is left in the image are fitted the same way. In images as
-  noisy as a real summer pair (coherence 0.4, 1.5 rad of turbulence, 4.4 m of error on Bn), the true ΔN is found within ~±3.
-- Checked on simulated air. A first real pair (Briançon, July 2023, 12 days, Bn = 13 m) gives a clear trend, but nothing independent has confirmed it yet: a
+- **The uncertainty** comes from drawing the blocks of the image at random and searching again (bootstrap), times 2: simulated pairs with a known air showed that the
+  bootstrap alone is too optimistic.
+- Checked on simulated air. On a first real pair (Briançon, July 2023, 12 days, Bn = 13 m) the trend is clear, but nothing independent has confirmed it: a
   weather model would.
 
 In the viewer, this is step 5, *Altitude trend removed*. The result goes in `ifg.json` too (`atmosphere`). The code: `features/atmosphere.py`, `features/atmosphere_viz.py`.
