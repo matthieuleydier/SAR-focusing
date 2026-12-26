@@ -192,7 +192,7 @@ The code: `geocode.py` (map -> radar), `catalog/terrain.py` (heights), `fullres.
 
 ```bash
 uv run sarfocus map --open            # the last image focused (`focus` does it by itself, --no-map to skip it)
-uv run sarfocus map 3 --zoom 14       # product #3 of the last search, smaller pixels
+uv run sarfocus map 3 --zoom 12       # product #3 of the last search, lighter: nothing finer than zoom 12 (~27 m in France)
 uv run sarfocus map --demo --open     # no product? an image of Ischia (Italy), simulated from its real terrain
 ```
 
@@ -217,13 +217,18 @@ start **from the map**: for each of its pixels, which line and column of the rad
 |--------|---|
 | `map/index.html` | the image over OpenStreetMap, a satellite picture or a relief map: opacity, polarisations, with / without the relief |
 | `map/<pol>.tif` | GeoTIFF (dB, not calibrated, EPSG:3857), for QGIS |
-| `figures/map_1..5_*.png` | the steps: the question, the line / column table, the effect of the relief, the result, the position check |
+| `figures/map_1..6_*.png` | the steps: the question, the line / column table, the effect of the relief, the result, the position check, what zooming in shows |
 
 - **Layover** (orange): a slope steeper than the incidence angle; its top is closer to the radar than its foot, several places
   fall in one pixel and can't be separated. The bright smears are that energy spread again over the slope. **Shadow** (blue):
   not lit at all. Only the slopes themselves are marked, not the ground around them that shares their pixels.
 - **Is it in the right place?** The log and `map_5_check.png` compare the brightness of the slopes with what the terrain
   predicts. It needs relief; expect about one terrain pixel (20 to 40 m). On a plain, look at the coast or the rivers.
+- **Zooming in**: on the page and in the app, the deepest zoom has pixels at least as small as a radar sample (~3.4 m in
+  Stripmap), so nothing is averaged away. The GeoTIFF, the figures and the "without the relief" layer keep the bigger pixels
+  of the whole map, which must fit in memory (13.5 m for a full Stripmap block). A simulated block of 7000 x 21000 samples takes
+  about 30 s more and 250 MB of disk per polarisation. Beyond a billion pixels the last zoom is skipped, and the log says it.
+  A map made before this existed is made again when you click *On the map* in the app.
 - **Several dates** fall on exactly the same pixels: the grid is that of web maps, always the same for a given zoom.
 - **The phase** is not on the map: for one image it is random (speckle). An interferogram will be computed in radar geometry
   first, then projected with the same table: `geocode_slc(slc, terrain).project(interferogram)`.

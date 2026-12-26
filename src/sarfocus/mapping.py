@@ -22,6 +22,10 @@ About the phase: it is not put on the map here. The phase of a single image is r
 pixel to the next (speckle), averaging it means nothing. An interferogram must be computed first,
 in radar geometry with every pixel, and *then* projected with the same line / column table.
 
+Two pixel sizes. The whole map is kept in memory (figures, GeoTIFF, interferograms), so its pixels are
+at least as big as those of the image, sometimes twice more. To zoom in without losing anything, the
+same reading is done again on a finer grid, one small tile at a time (`detail_zoom`, `read_detail`).
+
 What the position depends on: orbit (metres), terrain (its height error / tan(incidence)),
 and the air, which slows the wave down by ~2.5 m: not corrected.
 """
@@ -45,6 +49,7 @@ log = logging.getLogger("sarfocus")
 TILE = 256
 EARTH_M = 2 * math.pi * 6378137.0          # width of the Web Mercator world [m]
 MAX_MAP_PIXELS = 70e6                      # ~1.5 GB of memory; beyond, the next coarser zoom is used
+MAX_DETAIL_PIXELS = 1e9                    # for the finer tiles, made piece by piece: a matter of time and disk
 LAYOVER, SHADOW = 1, 2
 
 
@@ -198,6 +203,17 @@ def choose_grid(slc, bounds, zoom: int | None = None, max_pixels: float = MAX_MA
     return g
 
 
+def detail_zoom(g: "Geocoded", slc, max_pixels: float = MAX_DETAIL_PIXELS) -> int:
+    """The zoom that loses nothing: the first one whose pixels are not bigger than the *smallest* side of an
+    SLC sample. In Stripmap both sides are ~4 m; in IW a sample is ~4 m x 14 m, and the 4 m must survive.
+    One zoom more = 4 times more pixels, so a very large image stops before."""
+    lat = (g.grid.bounds[1] + g.grid.bounds[3]) / 2
+    n, zoom, step = np.count_nonzero(g.inside), g.grid.zoom, g.grid.ground_step(lat)
+    while step > 1.05 * min(ground_pixel(slc)) and 4 * n <= max_pixels:
+        n, zoom, step = 4 * n, zoom + 1, step / 2
+    return zoom
+
+
 # ----------------------------------------------------------------------------- the terrain
 def map_bounds(radar: RadarGrid, terrain: Terrain | None = None) -> tuple[float, float, float, float]:
     """The part of the map that the image can cover. A mountain is drawn too close to the
@@ -323,6 +339,46 @@ def build_table(radar: RadarGrid, grid: MapGrid, terrain: Terrain) -> Geocoded:
     lon, lat = grid.lonlat(ny / 2, nx / 2)
     inc, e, n = radar.look(float(lon), float(lat), 0.0)
     return Geocoded(grid, radar, height, row, col, mask, float(np.degrees(inc)), (e, n))
+
+
+def _finer(x: np.ndarray, rows: slice, cols: slice, f: int) -> np.ndarray:
+    """Pixels rows x cols of `x`, cut in f x f by linear interpolation. NaN stays NaN."""
+    def weights(s, n):
+        # centre of the small pixel k, in big pixels: (k + 1/2) / f - 1/2
+        at = np.clip((np.arange(s.start * f, s.stop * f) + 0.5) / f - 0.5, 0, n - 1)
+        k = np.minimum(at.astype(int), max(0, n - 2))
+        return k, np.minimum(k + 1, n - 1), (at - k).astype(np.float32)
+    i0, i1, u = weights(rows, x.shape[0])
+    j0, j1, v = weights(cols, x.shape[1])
+    a, b = j0[0], j1[-1] + 1
+    y = x[i0, a:b] * (1 - u[:, None]) + x[i1, a:b] * u[:, None]
+    return y[:, j0 - a] * (1 - v) + y[:, j1 - a] * v
+
+
+def read_detail(g: Geocoded, slc, zoom: int, rows: slice, cols: slice) -> np.ndarray:
+    """The power of `slc` in the pixels rows x cols of the map `g`, but drawn with the smaller pixels of `zoom`.
+
+    The table of `g` is interpolated: between two of its pixels, a few metres apart, line and column
+    vary smoothly (the terrain itself has a pixel every 20 to 40 m). Only the part of the SLC that is needed
+    is read, so the memory stays small whatever the size of the image."""
+    from scipy.ndimage import map_coordinates
+    f = 2 ** (zoom - g.grid.zoom)
+    row, col = _finer(g.row, rows, cols, f), _finer(g.col, rows, cols, f)
+    out = np.full(row.shape, np.nan, np.float32)
+    ok = np.isfinite(row)
+    if not ok.any():
+        return out
+    lat = (g.grid.bounds[1] + g.grid.bounds[3]) / 2
+    looks = [max(1, round(g.grid.ground_step(lat) / f / p)) for p in ground_pixel(slc)]
+    cut, at = [], []
+    for v, n, look in zip((row[ok], col[ok]), slc.shape, looks):
+        first = max(0, int(v.min()) // look - 1) * look
+        last = min(n, max(first + look, (int(v.max()) // look + 2) * look))
+        cut.append(slice(first, last))
+        at.append((v - first - (look - 1) / 2) / look)
+    power = _average(np.abs(slc.data[tuple(cut)]) ** 2, *looks)
+    out[ok] = map_coordinates(power, at, order=1, mode="nearest", output=np.float32)
+    return out
 
 
 def geocode_slc(slc, terrain: Terrain | None = None, zoom: int | None = None, safe=None, grid: MapGrid | None = None,

@@ -291,7 +291,7 @@ function showOverlay(m, fit = true) {
     tiles: L.tileLayer(`${m.folder}/${d.id}/{z}/{x}/{y}.png?v=${m.version}`, { pane: 'radar', bounds: box(d.bounds),
       minNativeZoom: d.zmin, maxNativeZoom: d.zmax, maxZoom: 18, zIndex: d.kind === 'mask' ? 20 : 10 }) }));
   const bounds = box(m.layers[0].bounds); m.layers.forEach(d => bounds.extend(box(d.bounds)));
-  overlays.set(m.product, { layers, bounds, version: m.version, title: m.date.replace('T', ' ') || m.product });
+  overlays.set(m.product, { layers, bounds, version: m.version, pixel: m.pixel_m, title: m.date.replace('T', ' ') || m.product });
   drawOverlays(); if (fit) map.fitBounds(bounds);
 }
 function drawOverlays() {
@@ -302,7 +302,7 @@ function drawOverlays() {
     overlays.forEach(o => o.layers.forEach(l => l.tiles.setOpacity(overlayOpacity / 100))); };
   slide.value = overlayOpacity; slide.oninput = fade;
   overlays.forEach((o, product) => {
-    const h = document.createElement('div'); h.className = 'date'; h.title = product;
+    const h = document.createElement('div'); h.className = 'date'; h.title = `${product}\n${o.pixel} m per pixel at the deepest zoom`;
     const name = document.createElement('span'); name.textContent = o.title;
     const x = document.createElement('button'); x.textContent = '×'; x.title = 'remove from the map'; x.onclick = () => dropOverlay(product);
     h.append(name, x); d.append(h);
@@ -548,8 +548,8 @@ $('c-map').onclick = async () => {
   const i = state.sel, p = state.products[i]; $('c-msg').textContent = '';
   try {
     const r = await api('/api/figures?product=' + encodeURIComponent(p.name));
-    if (r.map) return showOverlay(r.map);
-    state.busy.focus = true; $('c-map').disabled = $('c-focus').disabled = true; updateBulk();      // focused before maps existed
+    if (r.map && !r.map.outdated) return showOverlay(r.map);
+    state.busy.focus = true; $('c-map').disabled = $('c-focus').disabled = true; updateBulk();      // no map yet, or an old one without the details
     follow(await api('/api/map', { index: i, height: $('height').value }), async (j) => {
       state.busy.focus = false; await refreshFlags();
       if (j.state === 'error') return cardError(j.message);

@@ -10,7 +10,7 @@ from scipy.ndimage import uniform_filter
 from .catalog.geoid import geoid_height
 from .geocode import ground_to_radar
 from .geocode_viz import AOI_COLOUR, _number
-from .mapping import LAYOVER, SHADOW, Geocoded, MapGrid, ReliefCheck
+from .mapping import LAYOVER, SHADOW, Geocoded, MapGrid, ReliefCheck, detail_zoom, ground_pixel, read_detail
 from .mapping_export import grey_range
 from .stripmap.rda import quicklook
 from .stripmap.viz import BLUE, ORANGE, show_power
@@ -361,3 +361,41 @@ def plot_check(g: Geocoded, c: ReliefCheck):
     fig.suptitle("Geocoding 5 - Is it in the right place? The image against its own relief")
     return fig
 
+
+
+# ----------------------------------------------------------------------------- 6. the details
+def plot_detail(g: Geocoded, slc, size_m: float = 1000.0):
+    """The same place with the pixels of the whole map, then with those of the deepest zoom."""
+    ny, nx = g.power.shape
+    step, zoom = _step(g), detail_zoom(g, slc)
+    n = max(8, min(round(size_m / 2 / step), ny // 2, nx // 2))
+    # around the brightest place whose surroundings are in the image
+    f = max(1, n // 4)
+    p = _mean(np.where(g.mask > 0, np.nan, g.power), f)         # not a slope folded over: nothing to see there
+    whole = uniform_filter(np.isfinite(p).astype(np.float32), 2 * (n // f) + 1, mode="constant") > 0.999
+    p = np.where(whole if whole.any() else np.isfinite(p), np.nan_to_num(p), -1)
+    i, j = (int(k) * f + f // 2 for k in np.unravel_index(np.argmax(p), p.shape))
+    i, j = min(max(i, n), ny - n), min(max(j, n), nx - n)
+    rows, cols = slice(i - n, i + n), slice(j - n, j + n)
+    fine = read_detail(g, slc, zoom, rows, cols)
+    levels = grey_range(fine)                                  # the same greys on both sides
+
+    fig, ax = plt.subplots(1, 3, figsize=(21, 7.4), constrained_layout=True)
+    _show_image(ax[0], g.power, _thin(g, 1200), grey_range(g.power))
+    _frame(ax[0], g.grid, _content(g))
+    ax[0].add_patch(plt.Rectangle((cols.start, rows.start), 2 * n, 2 * n, fill=False, ec=ORANGE, lw=2.5))
+    ax[0].set_title("the whole image, and the place to look at")
+    k = 2 ** (zoom - g.grid.zoom)
+    extent = [cols.start - 0.5, cols.stop - 0.5, rows.stop - 0.5, rows.start - 0.5]
+    for a, x, text in ((ax[1], g.power[rows, cols], f"pixels of the whole map: {step:.1f} m"),
+                       (ax[2], fine, f"deepest zoom: {step / k:.1f} m, {k * k} times more pixels")):
+        with np.errstate(divide="ignore", invalid="ignore"):
+            a.imshow(10 * np.log10(x), cmap="gray", vmin=levels[0], vmax=levels[1], interpolation="nearest", extent=extent)
+        _frame(a, g.grid, (rows.start, rows.stop, cols.start, cols.stop))
+        _scale_bar(a, step, (rows.start, rows.stop, cols.start, cols.stop))
+        a.set_title(text)
+    az, rg = ground_pixel(slc)
+    ax[2].set_xlabel(f"a radar sample is {az:.1f} m along the flight x {rg:.1f} m across: smaller pixels would show nothing more.\n"
+                     "The grain is speckle: averaging hides it, and the small objects with it")
+    fig.suptitle("Geocoding 6 - What do we gain by zooming in?")
+    return fig

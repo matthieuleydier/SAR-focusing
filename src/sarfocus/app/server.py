@@ -341,7 +341,9 @@ class App:
             return None
         info = json.loads((d / "map.json").read_text(encoding="utf-8"))
         # the version: after a new focusing, the browser must not show the old tiles
-        return {**info, "folder": "/files/" + urllib.parse.quote(d.relative_to(self.ws.outputs).as_posix()),
+        from ..mapping_export import FORMAT
+        old = info.get("format", 1) < FORMAT and any(d.parent.glob("slc_*.npz"))
+        return {**info, "outdated": old, "folder": "/files/" + urllib.parse.quote(d.relative_to(self.ws.outputs).as_posix()),
                 "version": int((d / "map.json").stat().st_mtime)}
 
     def api_map(self, b):
