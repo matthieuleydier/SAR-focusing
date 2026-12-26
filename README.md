@@ -247,7 +247,7 @@ The code: `mapping.py` (the five steps), `catalog/geoid.py`, `mapping_export.py`
 ```bash
 uv run sarfocus ifg --demo --open             # no product? two passes over Ischia, simulated from its real terrain
 uv run sarfocus ifg --demo --bn 40 --days 36  # the same with another Bn and Bt: compare them
-uv run sarfocus ifg --demo --mode iw --bn 60  # IW: three bursts over the mountains around Briançon
+uv run sarfocus ifg --demo --mode iw --bn 60  # IW: three bursts over the mountains around Briançon, with another air on the second day
 uv run sarfocus pairs                         # which of your focused images can interfere? Bn and Bt of each pair
 uv run sarfocus ifg 0 --open                  # pair number 0 of that list (or two product names)
 ```
@@ -275,6 +275,8 @@ Two numbers describe a pair:
 | `5_relief` | Are the remaining ones the relief? Compared with the terrain model, then removed |
 | `6_coherence` | Where can the phase be trusted? What does the filter do? |
 | `7_result` | The result, north up |
+| `8_altitude` | Does the phase left follow the altitude? Before and after removing it. See [below](#the-air-phase-against-altitude) |
+| `9_refraction` | How did the refractive index of the air change with height? |
 
 ![From the relief to the movement](docs/img/14_ifg_result.jpg)
 
@@ -290,8 +292,9 @@ and focus both on the *same area*. The files go to `outputs/interferograms/<pair
 
 - **Not tried on a real pair yet**, SM or IW. The demos draw their images directly; two tests also send two passes through raw data and our own
   focusing (Stripmap, and three IW1 bursts).
-- In the demo, the relief is real, but the orbits, the fields and the 5 cm of uplift are invented, and there is no atmosphere. In a real
-  interferogram, the atmosphere adds slow variations of phase, often as large as a small movement: one pair alone can't tell them apart.
+- In the demo, the relief is real, but the orbits, the fields and the 5 cm of uplift are invented. The air too, over Briançon (`--dn`
+  changes it); over Ischia there is none. In a real interferogram, the atmosphere adds slow variations of phase, often as large as a small movement:
+  one pair alone can't tell them apart, except for [the part that follows the altitude](#the-air-phase-against-altitude).
 - **The orbits** of the raw data are a few metres wrong: the images are aligned on their own speckle, and the few parallel fringes this error leaves are
   measured and removed. A very wide movement would look the same: `--keep-ramp` keeps them.
 - A full Stripmap block (7000 x 21000 samples) takes 2 to 3 minutes and about 4 GB of memory; your area alone, much less.
@@ -312,6 +315,30 @@ burst and a jump of 1.2 rad at each seam. In Stripmap the same error would not b
 - The area must contain a seam (bursts are ~20 km long). If not, the alignment stays that of the patches, about 1/100 line, and a slow
   variation of up to ~1 rad from top to bottom can be left.
 - One interferogram per sub-swath: `--pol vv_iw2` chooses. They are not merged. EW uses the same code but was not tested, even simulated.
+
+#### The air: phase against altitude
+
+Air slows the wave down a little, and a summit has less air above it than a valley. If the air changed between the two dates (humidity,
+mostly), the phase follows the altitude, even where nothing moved:
+
+![Before, model, after](docs/img/17_air_altitude.jpg)
+
+A straight line through the cloud (altitude, phase) removes that part. It also tells something about the air: from one altitude to the next, the
+only difference is the slice of air in between, so **the slope of the phase at an altitude is the change of the refractive index at this altitude**:
+
+`d(phase)/dh = -4π/λ × 10⁻⁶ / cos(incidence) × ΔN`, with n = 1 + N/10⁶
+
+![The change of refractive index with height](docs/img/18_air_refraction.png)
+
+- ΔN is the *difference* between the two dates, not the index itself (N is about 300 at sea level). ΔN = +10 over 1000 m = 1.2 cm of path.
+- What stays is the turbulence, which does not follow the altitude: that needs a weather model or a stack of images.
+- **A trap**: a movement that grows with altitude looks the same. `sarfocus ifg --demo` (Ischia) has no air, only a summit that rises, and the line still
+  finds ΔN ≈ +11. But it explains only a small share of the phase: under 25 %, the log and the figures say *not reliable*.
+- 1 m of error on Bn makes a false ΔN of ~1.7. It would also tilt the image from near to far range: this tilt is measured, and its ΔN is
+  given, and subtracted when the tilt is more than half a fringe.
+- Tested on simulated air only, **no real pair yet**. The uncertainty comes from leaving out 1/25 of the image at a time.
+
+In the viewer, this is step 5, *Altitude trend removed*. The result goes in `ifg.json` too (`atmosphere`). The code: `features/atmosphere.py`, `features/atmosphere_viz.py`.
 
 The code: `features/baseline.py` (Bn, Bt), `features/interferogram.py` (the steps), `features/strips.py` (bursts), `features/pairs.py`, `features/pair_demo.py` (the simulated
 passes), `features/interferogram_viz.py` (figures), `features/interferogram_export.py` (viewer and files).

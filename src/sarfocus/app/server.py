@@ -20,7 +20,7 @@ Long jobs (download, focus) run in a background thread; the page polls their pro
     POST /api/map               {index | product}  -> {job}: put an image already focused on the map
     GET  /api/pairs             focused images that can interfere (Bn, Bt), and the interferograms already made
     POST /api/ifg               {a, b, pol, height} -> {job}: interferogram of two focused products
-    POST /api/ifg_demo          {bn, days, mode}   -> {job}: two simulated passes, no download
+    POST /api/ifg_demo          {bn, days, mode, dn} -> {job}: two simulated passes, no download
     POST /api/demo              {mode}             -> {job}: synthetic product, no download
     GET  /api/modes             what SM, IW, EW, WV are, for the explanations in the page
     GET  /api/jobs/<id>         {state, progress, message, log, result}
@@ -425,7 +425,10 @@ class App:
         mode = str(b.get("mode") or "sm").lower()
         if mode not in ("sm", "iw"):
             raise ValueError("a simulated pair is sm or iw")
-        return self.start_job("focus", "simulated interferogram", lambda job: self.ifg_result(run_ifg_demo(self.ws, bn, days, mode=mode))).to_dict()
+        dn = float(b["dn"]) if b.get("dn") not in (None, "") else None
+        if dn is not None and not abs(dn) <= 80:
+            raise ValueError("choose a change of refractivity between -80 and 80")
+        return self.start_job("focus", "simulated interferogram", lambda job: self.ifg_result(run_ifg_demo(self.ws, bn, days, mode=mode, dn=dn))).to_dict()
 
     def api_modes(self, _q):
         return {"modes": describe_modes()}

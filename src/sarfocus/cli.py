@@ -326,7 +326,7 @@ def cmd_pairs(a, ws: Workspace):
 def cmd_ifg(a, ws: Workspace):
     from .pipeline import interfere_products, run_ifg_demo
     if a.demo:
-        out = run_ifg_demo(ws, a.bn, a.days, plots=not a.no_plots, mode=a.mode)
+        out = run_ifg_demo(ws, a.bn, a.days, plots=not a.no_plots, mode=a.mode, dn=a.dn)
     else:
         from .features.pairs import find_pairs, focused_images
         if len(a.pair) == 2:
@@ -488,6 +488,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--mode", choices=("sm", "iw"), default="sm", help="demo: sm = Stripmap over Ischia (default), iw = bursts over Briancon")
     p.add_argument("--bn", type=float, default=150, help="demo: normal baseline in m (default 150)")
     p.add_argument("--days", type=float, default=12, help="demo: days between the two passes (default 12)")
+    p.add_argument("--dn", type=float, help="demo: change of the refractivity of the air at sea level between the two passes, in millionths "
+                   "(default: 25 with --mode iw, 0 = no atmosphere with sm)")
     p.add_argument("--no-plots", action="store_true", help="only the viewer, without the pedagogic figures")
 
     p = add("compare", cmd_compare, "check our Stripmap image against ESA's SLC of the same acquisition")

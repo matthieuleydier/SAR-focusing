@@ -34,7 +34,7 @@ def _panels(ifg: Interferogram, n: int, width: float = 16.0, **kw):
 
 def _phase_bar(fig, im, ax, label="phase [rad]", **kw):
     b = fig.colorbar(im, ax=ax, ticks=[-np.pi, 0, np.pi], label=label, **{"shrink": 0.7, "pad": 0.01, **kw})
-    b.ax.set_yticklabels(["-π", "0", "π"])
+    b.set_ticklabels(["-π", "0", "π"])
     return b
 
 

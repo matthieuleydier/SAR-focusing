@@ -29,7 +29,9 @@ they cannot be told apart for certain.
 A detail of the implementation: steps 4 and 5 are done *before* averaging, otherwise steep slopes, where the phase turns
 within the average, would look incoherent. `raw()` and `flattened()` put the fringes back afterwards.
 
-Simplified: no common-band filter (a few % of coherence at 150 m of baseline), no correction of the atmosphere, and the
+The part of the atmosphere that follows the altitude is estimated afterwards, in atmosphere.py.
+
+Simplified: no common-band filter (a few % of coherence at 150 m of baseline), and the
 phase is not unwrapped: we see fringes, not metres. IW and EW: one sub-swath at a time.
 """
 
@@ -668,6 +670,6 @@ def make_interferogram(ref, sec, terrain: Terrain, looks=None, keep_ramp: bool =
             "cell_m": [p * v for p, v in zip(ground_pixel(ref), (la, lr))], "terrain": terrain.source, "sea_level_m": float(level.mean()),
             "shift_px": [float(mid[0][0, 0]), float(mid[1][0, 0])], "ramp_turns": [down, right] if removed else [0.0, 0.0],
             "mode": ref.meta.get("mode", "SM"), "swath": ref.meta.get("swath"),
-            "seams": [int(s.first) // la for s in second.mine[1:]]}
+            "seams": [int(s.first) // la for s in second.mine[1:]], "range_span_m": k * lr * r1.dr, "demo_air": sec.meta.get("demo_air")}
     flat, topo, ramp, height = (x.astype(np.float32) for x in (flat, topo, ramp, height))
     return Interferogram(z, flat, topo, ramp, height, coh, p1, p2, filtered, (la, lr), meta, off)

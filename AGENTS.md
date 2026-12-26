@@ -35,8 +35,8 @@ uv run pytest tests/test_stripmap.py       # one file: do this while working
 uv run pytest                              # everything: about 4-5 minutes on 4 cores
 ```
 
-- Six test files take 45 s or more each (`test_modes`, `test_aoi_focus`, `test_validate`, `test_mapping`, `test_interferogram`, `test_ifg_iw`); the other nine take
-  under 20 s each. Several files can run at the same time in separate processes.
+- Six test files take 45 s or more each (`test_modes`, `test_aoi_focus`, `test_validate`, `test_mapping`, `test_interferogram`, `test_ifg_iw`); the other ten take
+  under 30 s each. Several files can run at the same time in separate processes.
 - `test_level0_crosscheck.py` is skipped unless you add its group: `uv sync --extra fast --group crosscheck`.
 - There is no CI and no linter configured: running the tests before a pull request is up to you.
 
@@ -70,6 +70,7 @@ The README has the [full layout](README.md#layout). To find your way:
 | Two pixel sizes on the map | The whole map must fit in memory (`choose_grid`); the finer web tiles are read piece by piece in the SLC (`detail_zoom`, `read_detail`) |
 | Interferograms computed in radar geometry, then put on the map | the map grid is the same for all dates |
 | Interferograms have their own screen in the app | The map must not be overloaded (asked by the owner). One step at a time, one interferogram at most on the map |
+| Air: only the part that follows the altitude, on one pair | Chosen by the owner before a weather model or a stack of 15-20 images. The step 4 image stays available: a movement can look the same |
 | Known fringes (sea, relief) removed *before* averaging | Otherwise steep slopes look incoherent. `raw()` and `flattened()` put them back |
 
 ## Conventions that are easy to break
@@ -79,6 +80,7 @@ The README has the [full layout](README.md#layout). To find your way:
   -π/4 from the azimuth FFT is left in; it cancels between two of our images.
 - **Interferogram**: `s1 * conj(s2)`, first date first, so phase = `4π/λ (R2 - R1)`; ground coming closer = negative phase. `Bn > 0` = second satellite
   above the line of sight of the first; the phase then *decreases* with height.
+- **Air**: dN = N(second date) - N(first date), in millionths; more N on the second date = positive phase, and a phase that *decreases* with altitude.
 - **IW / EW images**: `SLC.extra` keeps the lines a burst shares with its neighbours (not shown in `data`), and `meta["bursts"]` its Doppler. The
   alignment along the track must be good to ~1/1000 line (`align_bursts`). A cropped SLC loses its bursts.
 - **Doppler**: frequencies are unwrapped around the centroid, `[fdc - PRF/2, fdc + PRF/2)`. The ambiguity is assumed to be 0.
@@ -106,10 +108,11 @@ The README has the [full layout](README.md#layout). To find your way:
 | Image on the map | Tested on simulated images. **Not confirmed on a real product yet**: look at the "position check" line in the log and at `map_5_check.png` |
 | Interferograms | Tested on simulated pairs, one of them from raw data through our focusing: the tests accept 0.15 rad of mean error at most, 0.35 rad of spread. **No real pair yet** |
 | Interferograms, IW | Tested on simulated pairs: drawn over Briancon, and 3 short IW1 bursts from raw data through our focusing (0.02 rad of slow error at full coherence). **No real pair yet**. EW: same code, never tested |
+| Air, phase against altitude | Simulated air: the profile of refractive index comes back within its uncertainty. **No real pair yet**. A rising summit imitates it (`clear` is a rule of thumb) |
 | Instrument delay | From ESA's annotations for S1A, S1B, S1C; a guess for S1D |
 
 Known simplifications: no secondary range compression, no antenna pattern or radiometric calibration, one velocity
-profile per block, no correction of the atmosphere (~5 m on the ground).
+profile per block, no correction of the atmosphere in the position (~5 m on the ground).
 
 After a change to the focusing, simulated tests are not enough: ask the owner to run `sarfocus compare` on the real product and compare
 with the numbers above.
@@ -132,7 +135,7 @@ with the numbers above.
 
 1. Confirm the image on the map with the real product.
 2. Amplitude: calibration, speckle reduction, HH/HV colours, changes between two dates.
-3. Interferograms: the simulated pairs work (SM, IW); next, a real IW pair over Briancon (the owner has the images), then phase unwrapping and merging the
+3. Interferograms: the simulated pairs work (SM, IW); next, a real IW pair over Briancon (the owner has the images), then the rest of the atmosphere (weather model, or a stack), phase unwrapping and merging the
    IW sub-swaths.
 4. Segmentation (water, city, vegetation) from amplitude and coherence.
 

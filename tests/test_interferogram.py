@@ -195,7 +195,7 @@ def test_pairs_files_and_command(pair, tmp_path, monkeypatch, capsys):
     assert cli.main([*root, "ifg", "7"]) == 1
     assert cli.main([*root, "ifg"]) == 0
     out = ws.outputs / "interferograms" / "S1A_20260101T170500_AAAA__S1A_20260113T170500_BBBB__hh"
-    assert len(list((out / "figures").glob("ifg_*.png"))) == 7
+    assert len(list((out / "figures").glob("ifg_*.png"))) == 9
     info = json.loads((out / "ifg.json").read_text())
     w, s, e, n = info["bounds"]
     assert w < 13.88 and e > 13.92 and s < 40.71 and n > 40.74 and info["a"].endswith("AAAA")
@@ -207,7 +207,7 @@ def test_pairs_files_and_command(pair, tmp_path, monkeypatch, capsys):
     from sarfocus.app.server import App
     got = App(ws).api_pairs({})
     json.dumps(got)
-    assert got["made"][0]["fringes"].startswith("/files/interferograms/") and len(got["made"][0]["captions"]) == 7
+    assert got["made"][0]["fringes"].startswith("/files/interferograms/") and len(got["made"][0]["captions"]) == 9 and got["made"][0]["atmosphere"]["layer_dn"]
 
 
 def test_from_the_raw_data(tmp_path):

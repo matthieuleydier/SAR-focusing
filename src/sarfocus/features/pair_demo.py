@@ -15,8 +15,10 @@ come out of the distances. What is in the second pass:
 In IW, three bursts of IW1 over the mountains around Briancon. Each burst is drawn on its own with its running Doppler
 (strips.py), and the two passes do not start their bursts at exactly the same place.
 
-Real: the relief (if it can be downloaded). Invented: the orbits, the fields, the movement. Missing: the
-atmosphere, which adds slow phase variations to every real interferogram. The images are drawn directly, without raw
+With dn: the air of the second day has another refractive index (atmosphere.py), `dn` millionths more at sea level, fading with height
+(as water vapour does), plus some turbulence. By default there is none, and the only phase left is the movement.
+
+Real: the relief (if it can be downloaded). Invented: the orbits, the fields, the movement, the air. The images are drawn directly, without raw
 data; the path through our own focusing is checked in tests/test_interferogram.py.
 """
 
@@ -28,6 +30,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 from scipy import fft as sfft
+from scipy.ndimage import map_coordinates
 
 from ..catalog.aoi import AOI
 from ..catalog.geoid import geoid_height
@@ -47,6 +50,8 @@ OVER = 3                                                  # finer grid on which 
 BAND_AZ, BAND_RG = 1300.0, 42e6                           # bandwidths of the images [Hz]
 FIRST_DAY = dt.datetime(2026, 1, 1, 17, 5, 0)
 INVENTED = "invented island"
+INCIDENCE = 35.0
+VAPOUR_M = 2000.0                                         # height over which the water vapour is divided by e
 BRIANCON = AOI.from_bbox(6.56, 44.79, 6.72, 45.01, "Briancon")
 
 
@@ -91,7 +96,7 @@ def second_pass(pvt: dict, t0: float, lon: float, lat: float, bn: float, bpar: f
 class Ground:
     """The reflectors, strip by strip, always the same for a given seed."""
 
-    def __init__(self, terrain, aoi, spacing_m, uplift, seed):
+    def __init__(self, terrain, aoi, spacing_m, uplift, seed, dn=0.0, turbulence=0.0):
         self.terrain, self.seed, self.uplift, self.spacing = terrain, seed, uplift, spacing_m
         w, s, e, n = aoi.bounds
         self.lon0, self.lat0 = aoi.centre
@@ -108,6 +113,20 @@ class Ground:
         h = terrain.smooth_at(x, y)
         k = np.unravel_index(np.argmax(h), h.shape)
         self.top = float(x[k]), float(y[k])
+        # turbulence: smooth, stronger at large scale (power of the spectrum ~ frequency^-8/3), on a grid of 100 m
+        self.dn, self.box = dn, (w - 0.02, s - 0.02)
+        shape = (int((n - s + 0.04) * self.m_lat / 100) + 2, int((e - w + 0.04) * self.m_lon / 100) + 2)
+        big = [2 * v for v in shape]                       # twice too large: a Fourier transform makes the edges look alike
+        f = np.hypot(sfft.fftfreq(big[0])[:, None], sfft.fftfreq(big[1])[None])
+        f[0, 0] = np.inf
+        noise = sfft.ifft2(sfft.fft2(np.random.default_rng([seed, 11]).standard_normal(big)) * f ** (-4 / 3)).real[:shape[0], :shape[1]]
+        self.turbulence = turbulence * (noise - noise.mean()) / noise.std()
+
+    def air(self, lon, lat, h):
+        """Extra path in the air of the second day [m], one way, along the line of sight."""
+        layers = 1e-6 * self.dn * VAPOUR_M * np.exp(-h / VAPOUR_M) / np.cos(np.radians(INCIDENCE))
+        at = [(lat - self.box[1]) * self.m_lat / 100, (lon - self.box[0]) * self.m_lon / 100]
+        return layers + map_coordinates(self.turbulence, at, order=1, mode="nearest")
 
     def movement(self, lon, lat):
         """What the ground rose between the two passes [m]: a bump ~2 km wide."""
@@ -136,6 +155,8 @@ class Ground:
             g = self.coherence(lo, la, days)
             a = g * a + np.sqrt(1 - g**2) * draw(np.random.default_rng([self.seed, k, round(days * 100) & 0xFFFFFFFF]))
         amp = np.sqrt(np.where(h > 0.5, self.bright[self.field(lo, la)], 0.03)) * a
+        if days and (self.dn or self.turbulence.any()):
+            amp = amp * np.exp(-4j * np.pi / LAM * self.air(lo, la, h))      # only the phase: a few cm do not move a pixel
         return lo, la, h + self.sea + (self.movement(lo, la) if days else 0.0), amp
 
 
@@ -221,9 +242,10 @@ def demo_name(mode: str = "SM", bn: float | None = None, days: float = 0) -> str
 
 
 def simulate_pair(bn: float = 150.0, days: float = 12.0, bpar: float = 40.0, uplift: float = 0.05, terrain: Terrain | None = None,
-                  aoi=None, spacing_m: float | None = None, noise: float = 0.15, seed: int = 0, first: SLC | None = None, mode: str = "SM"):
+                  aoi=None, spacing_m: float | None = None, noise: float = 0.15, seed: int = 0, first: SLC | None = None, mode: str = "SM",
+                  dn: float = 0.0, turbulence: float = 0.0):
     """Returns (first image, second image, terrain, truth). `first`: the first image of an earlier call with the
-    same options, to not draw it again. truth: the Ground object, which knows the movement and the coherence."""
+    same options, to not draw it again. dn: change of refractivity at sea level; turbulence [m rms]. truth: the Ground object, which knows the movement and the coherence."""
     if days == 0:
         raise ValueError("the two passes need at least a fraction of a day between them")
     if abs(bn) > 5000:
@@ -232,10 +254,10 @@ def simulate_pair(bn: float = 150.0, days: float = 12.0, bpar: float = 40.0, upl
     kind = RADARS[mode]
     terrain = terrain or demo_terrain(aoi)
     lon0, lat0 = aoi.centre
-    pvt, t_mid, _ = pass_over(lon0, lat0, 35.0)
+    pvt, t_mid, _ = pass_over(lon0, lat0, INCIDENCE)
     gps = (FIRST_DAY - dt.datetime(1980, 1, 6)).total_seconds()
     pvt = dict(pvt, t=pvt["t"] - t_mid + gps)
-    ground = Ground(terrain, aoi, spacing_m or kind.spacing_m, uplift, seed)
+    ground = Ground(terrain, aoi, spacing_m or kind.spacing_m, uplift, seed, dn, turbulence)
     w, s, e, n = aoi.bounds
     c_lon, c_lat = np.array([w, e, e, w] * 2), np.array([s, s, n, n] * 2)
     level = ground.sea + (0.0 if mode == "SM" else float(terrain.height.mean()))
@@ -265,5 +287,6 @@ def simulate_pair(bn: float = 150.0, days: float = 12.0, bpar: float = 40.0, upl
             "range_pixel_m": kind.dr, "azimuth_pixel_m": 6800.0 / kind.prf, "azimuth_time_s": radar.t0, "incidence_deg": [35.0, 35.0],
             "doppler_centroid_hz": [0.0, 0.0], "range_bandwidth_hz": kind.band_rg, "looks": [1, 1], "orbit": pvt_to_meta(records),
             "tx_delay_s": kind.tx_delay, "start_time": when.isoformat(), "orbit_direction": "ASCENDING", "relative_orbit": None,
-            "demo_terrain": terrain.source, "aoi": {"name": aoi.name, "ring": [list(p) for p in aoi.ring], "mean_height_m": level}, **more}, extra))
+            "demo_terrain": terrain.source, "aoi": {"name": aoi.name, "ring": [list(p) for p in aoi.ring], "mean_height_m": level},
+            "demo_air": {"dn_sea_level": dn, "scale_m": VAPOUR_M} if k and dn else None, **more}, extra))
     return slcs[0], slcs[1], terrain, ground
