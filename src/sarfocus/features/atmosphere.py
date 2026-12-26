@@ -19,16 +19,21 @@ is exactly the one between h and h + dh. So the slope of the phase, at height h,
 Orders of magnitude (i = 35 deg): dN = +10 over 1000 m of relief = 1.2 cm = -2.8 rad. The mountain is our weather balloon: a
 straight line through (altitude, phase) gives the average dN, a line broken every few hundred metres gives a profile dN(h).
 
-The steps:
+The steps. The difficulty is that the phase is wrapped, and that turbulence makes it turn by itself from one side of the image to
+the other. So we never unwrap, and only compare *neighbours*: in a window of ~2 km the turbulence has hardly changed, but in the
+mountains the altitude has.
 
-    1. search      the phase is wrapped, no line can be fitted directly. We try many slopes, and all the tilted planes for each
-                   (a Fourier transform), and keep the flattest image                              -> `_search`
-    2. refine      now what is left is under half a turn: ordinary least squares, noise and outliers count less
-    3. uncertainty the errors of neighbouring pixels are not independent: turbulence is smooth, and by chance a wide patch of it can
-                   lie over a massif and look like a trend. We draw random turbulences as strong as what is left in the image
-                   (`turbulence`), and fit each of them the same way: how much altitude trend do they pretend to have?
-                   Leaving out one block of the image at a time (jackknife) is a second estimate; the larger one is kept
-    4. profile     the same with a broken line                                                     -> `edges`, `layer_dn`
+    1. search      for each slope that we try (and each tilt, the same for all windows): remove it, then ask in each window how well the
+                   phases agree, |sum of the phasors|. Every window has its own offset. This gives a curve, agreement against slope:
+                   one clear peak = the answer; several = we don't know                             -> `_search`
+    2. refine      around the peak, least squares on what is left, each window compared with its own mean  -> `_refine`
+    3. uncertainty the image is cut in 5 x 5 blocks, blocks are drawn at random (with repeats) and the search is done again,
+                   200 times: does the peak stay in place? (bootstrap) Then x 2, see `CAUTION`
+    4. vote        does the trend improve the agreement in most of the blocks? A summit that moves alone wins only its own
+    5. profile     the same as 2, with a line broken every few hundred metres                      -> `edges`, `layer_dn`
+
+A trap we fell into (first version, 2026-12): fit one line through the whole image, unwrap the phase along this line, then say how much of the
+variance it explains. What is left is under half a turn *by construction*, so any steep line "explains" a lot, even in pure noise.
 
 What it cannot do, with one pair:
 
@@ -36,7 +41,7 @@ What it cannot do, with one pair:
     lowest valley;
   - the *turbulence*, not linked to altitude, stays in the image. It needs a stack of images or a weather model;
   - a movement that grows with altitude looks the same, and is removed too. `sarfocus ifg --demo` shows this trap: its summit rises, its
-    air does not change, and a dN of ~11 comes out. Only the small share of the phase it explains gives it away (`clear`);
+    air does not change, and a dN comes out. The vote of the blocks gives it away (`clear`);
   - an error of Bn also gives a phase proportional to height: 1 m of Bn = ~1.7 units of N, and the orbits in the raw data are a few metres
     wrong! But it also tilts the image from near to far range, much more. `orbit_dn` is what dN would owe to the orbit if
     the whole tilt came from there. Above half a fringe of tilt we believe it and subtract it; under that, it is only reported.
@@ -57,10 +62,13 @@ log = logging.getLogger("sarfocus")
 MIN_RELIEF_M = 150.0            # less than that says nothing about the air
 MIN_COHERENCE = 0.3
 MAX_DN = 80.0                   # largest change of N that is searched
-MAX_TILT = 6                    # largest tilt, in turns over the image
-MIN_EXPLAINED = 0.25            # under this share of the phase explained by the altitude, don't trust the trend (our choice)
-NOISE_RMS = 1.7                 # [rad] pure noise leaves pi / sqrt(3) = 1.81, whatever the line
+CELL_M = 100.0                  # the phase is averaged over cells of this size first
+WINDOW_M = 2000.0               # neighbours = closer than this
+MAX_WINDOWS = 1500              # enough for a full sub-swath
+MIN_VOTE = 0.65                 # share of the blocks where the trend must help (our choice)
 BLOCKS = 5                      # the image is cut in 5 x 5 for the uncertainty
+CAUTION = 2.0                   # the bootstrap alone is too optimistic: wide turbulence covers several blocks. Factor measured
+                                # on simulated pairs with known air (test_the_uncertainty_is_honest)
 VAPOUR_N_PER_HPA = 3.73e5 / 285.0**2          # change of N for 1 hPa of water vapour, at 12 deg C
 
 
@@ -91,24 +99,19 @@ class HeightTrend:
     orbit_dn: float               # part that would come from Bn, if the tilt across the image came from the orbits
     orbit_bn: float               # [m] this error of Bn
     orbit_removed: bool           # orbit_dn already subtracted from dn and layer_dn?
-    before: float                 # [rad] rms of the phase around the best plane
-    after: float                  # [rad] rms once the altitude is removed too
+    vote: float                   # share of the blocks where the trend improves the agreement between neighbours
+    slopes: np.ndarray            # [rad / m] slopes tried
+    agreement: np.ndarray         # for each: how well neighbours agree, 0 to 1, with the best tilt
     edges: np.ndarray             # [m] limits of the layers of the profile
     layer_dn: np.ndarray
     layer_error: np.ndarray       # nan: too few pixels to know
-    curve: np.ndarray             # [rad] phase at each edge (broken line, orbit still in it)
+    window: int                   # [averaged pixels of the interferogram] size of a window
     truth: dict | None = None     # simulated pairs only
 
     @property
-    def explained(self) -> float:
-        """Share of the variance of the phase that the altitude explains, 0 to 1."""
-        return max(0.0, 1 - (self.after / max(self.before, 1e-9)) ** 2)
-
-    @property
     def clear(self) -> bool:
-        """Is it the air? Larger than its uncertainty, and seen all over the relief: a summit that rises on its own gives a slope
-        too, sometimes a precise one, but the altitude then explains little of the image."""
-        return abs(self.slope) > 2 * self.slope_error and self.explained > MIN_EXPLAINED and self.after < NOISE_RMS
+        """Is it the air? Larger than its uncertainty, and seen all over the relief."""
+        return abs(self.slope) > 2 * self.slope_error and self.vote >= MIN_VOTE
 
     def phase(self, height, tilt: bool = True) -> np.ndarray:
         """The model for an image of heights above the sea."""
@@ -122,62 +125,11 @@ class HeightTrend:
         d = {k: v.tolist() if isinstance(v, np.ndarray) else v for k, v in vars(self).items()}
         d["layer_error"] = [None if not np.isfinite(v) else v for v in d["layer_error"]]                # nan is not valid JSON
         d["layer_dn"] = [None if not np.isfinite(v) else v for v in d["layer_dn"]]
-        return d | {"clear": bool(self.clear), "explained": self.explained}
+        return d | {"clear": bool(self.clear)}
 
 
 def _axes(shape):
     return tuple((np.arange(n) + 0.5) / n - 0.5 for n in shape)
-
-
-def _shrink(ifg, height, cells: int = 250_000):
-    """Averages of f x f cells: phasor weighted by the coherence, height, place. Averaging lowers the noise."""
-    ok = (ifg.coherence > MIN_COHERENCE) & (ifg.z != 0)
-    if (height > 1).any() and (height <= 1).any():
-        ok &= height > 1                                                # not the sea
-    w = np.where(ok, ifg.coherence**2, 0).astype(float)
-    u = w * ifg.z / np.maximum(np.abs(ifg.z), 1e-30)
-    f = max(1, math.ceil(math.sqrt(w.size / cells)))
-    ny, nx = (n // f * f for n in w.shape)
-    y, x = _axes(w.shape)
-
-    def mean(v):
-        return v[:ny, :nx].reshape(ny // f, f, nx // f, f).mean(axis=(1, 3))
-    total = mean(w)
-    return mean(u), np.where(total > 0, mean(w * height) / np.maximum(total, 1e-30), 0), mean(y[:, None] + 0 * w), mean(x[None] + 0 * w)
-
-
-def _search(u, h, y, x, steepest: float) -> tuple[float, float, float]:
-    """Step 1: (slope, tilt down, tilt right) of the flattest image. u: phasors."""
-    f = max(1, math.ceil(max(u.shape) / 128))
-    u, h = u[:u.shape[0] // f * f, :u.shape[1] // f * f], h[:h.shape[0] // f * f, :h.shape[1] // f * f]
-    shape = (u.shape[0] // f, f, u.shape[1] // f, f)
-    span = float(np.ptp(h[u != 0]))
-    slopes = np.linspace(-steepest, steepest, 2 * math.ceil(steepest * span / 1.0) + 1)         # 1 rad over the relief between two tries
-    n = 512                                                              # at least 4 x the image: fractions of a turn
-    freq = sfft.fftfreq(n, 1 / n)
-    keep = [np.flatnonzero(np.abs(freq) * m / n <= MAX_TILT) for m in (shape[0], shape[2])]
-    best = (-1.0, 0.0, 0.0, 0.0)
-    for s in slopes:
-        flat = (u * np.exp(-1j * s * h)).reshape(shape).mean(axis=(1, 3))
-        S = np.abs(sfft.fft2(flat, (n, n), workers=-1))[np.ix_(*keep)]
-        i, j = np.unravel_index(np.argmax(S), S.shape)
-        if S[i, j] > best[0]:
-            best = (S[i, j], s, 2 * np.pi * freq[keep[0][i]] * shape[0] / n, 2 * np.pi * freq[keep[1][j]] * shape[2] / n)
-    return best[1:]
-
-
-def _solve(A, phase, weight, block):
-    """Weighted least squares, and the same without each block in turn. Returns (solution, the solutions without a block)."""
-    n = A.shape[1]
-    M, v = np.zeros((BLOCKS**2, n, n)), np.zeros((BLOCKS**2, n))
-    for b in range(BLOCKS**2):
-        k = block == b
-        Aw = A[k] * weight[k][:, None]
-        M[b], v[b] = Aw.T @ A[k], Aw.T @ phase[k]
-    full = np.linalg.pinv(M.sum(0)) @ v.sum(0)
-    used = [b for b in range(BLOCKS**2) if M[b].any()]
-    without = np.array([np.linalg.pinv(M.sum(0) - M[b]) @ (v.sum(0) - v[b]) for b in used])
-    return full, without
 
 
 def turbulence(shape, rng) -> np.ndarray:
@@ -192,25 +144,77 @@ def turbulence(shape, rng) -> np.ndarray:
     return t / t.std(axis=(1, 2), keepdims=True)
 
 
-def _pretended(designs, weight, on, rms: float, draws: int = 30) -> list[np.ndarray]:
-    """Step 3: each design (matrix of a fit) applied to random turbulences, which leave the same rms as the image: their solutions.
-    One cell in a few is enough, because turbulence is smooth."""
-    step = max(1, max(on.shape) // 150)
-    few = np.zeros(on.shape, bool)
-    few[::step, ::step] = True
-    kept, coarse = few[on], on[::step, ::step]
-    designs, weight = [A[kept] for A in designs], weight[kept]
-    rng = np.random.default_rng(0)
-    solvers = [np.linalg.pinv((A * weight[:, None]).T @ A) @ (A * weight[:, None]).T for A in designs]
-    out = [[] for _ in designs]
-    for _ in range(draws):
-        for t in turbulence(coarse.shape, rng):
-            v = t[coarse]
-            first = solvers[0] @ v
-            scale = rms / np.sqrt(np.average((v - designs[0] @ first) ** 2, weights=weight))
-            for o, P in zip(out, solvers):
-                o.append(scale * (P @ v))
-    return [np.array(o) for o in out]
+def _shrink(ifg, height):
+    """Averages of ~100 x 100 m: phasor weighted by the coherence, and the height and place it comes from."""
+    ok = (ifg.coherence > MIN_COHERENCE) & (ifg.z != 0)
+    if (height > 1).any() and (height <= 1).any():
+        ok &= height > 1                                                # not the sea
+    w = np.where(ok, ifg.coherence**2, 0).astype(float)
+    u = w * ifg.z / np.maximum(np.abs(ifg.z), 1e-30)
+    f = [max(1, round(CELL_M / c)) for c in ifg.meta["cell_m"]]
+    ny, nx = (n // k * k for n, k in zip(w.shape, f))
+    y, x = _axes(w.shape)
+
+    def mean(v):
+        return v[:ny, :nx].reshape(ny // f[0], f[0], nx // f[1], f[1]).mean(axis=(1, 3))
+    total = mean(w)
+    return mean(u), np.where(total > 0, mean(w * height) / np.maximum(total, 1e-30), 0), mean(y[:, None] + 0 * w), mean(x[None] + 0 * w), f
+
+
+def _windows(u, size: int):
+    """Corners of the windows with enough good cells (half of them shared with the next), and the block (of 25) of each."""
+    ny, nx = u.shape
+    hop = max(1, size // 2, math.ceil(math.sqrt((ny - size + 1) * (nx - size + 1) / MAX_WINDOWS)))
+    on = np.abs(u) > 0
+    at = [(a, b) for a in range(0, ny - size + 1, hop) for b in range(0, nx - size + 1, hop) if on[a:a + size, b:b + size].mean() > 0.3]
+    return at, np.array([int((a + size / 2) / ny * BLOCKS) * BLOCKS + int((b + size / 2) / nx * BLOCKS) for a, b in at])
+
+
+def _search(u, h, at, block, size: int, slopes):
+    """Step 1. Returns the agreement summed over each block [block, slope, tilt down, tilt right], and the tilts [turns per cell]."""
+    tilts = np.arange(-12, 13) * 0.08 / size                             # up to one turn per window
+    turn = np.exp(-2j * np.pi * np.outer(tilts, np.arange(size))).astype(np.complex64)
+    score = np.zeros((BLOCKS**2, len(slopes), tilts.size, tilts.size), np.float32)
+    for first in range(0, len(at), 200):
+        some = slice(first, first + 200)
+        U = np.array([u[a:a + size, b:b + size] for a, b in at[some]], np.complex64)
+        H = np.array([h[a:a + size, b:b + size] for a, b in at[some]], np.float32)
+        H -= H.mean(axis=(1, 2), keepdims=True)                          # a constant phase does not matter
+        for k, s in enumerate(slopes):
+            S = np.abs(turn @ (U * np.exp(-1j * np.float32(s) * H)) @ turn.T)
+            np.add.at(score[:, k], block[some], S)
+    return score, tilts
+
+
+def _peak(score, slopes, tilts):
+    """Best (slope, tilt down, tilt right) of a sum of blocks, with a parabola through the slopes around it."""
+    k, i, j = np.unravel_index(np.argmax(score), score.shape)
+    s = slopes[k]
+    if 0 < k < len(slopes) - 1:
+        a, b, c = score[k - 1].max(), score[k].max(), score[k + 1].max()
+        s += 0.5 * (a - c) / min(a - 2 * b + c, -1e-12) * (slopes[1] - slopes[0])
+    return s, tilts[i], tilts[j]
+
+
+def _refine(u, columns, model, at, block, size: int):
+    """Step 2. What the phase still owes to each column, once `model` is removed and each window is compared with its own mean.
+    Returns (solution, the solutions without each block, in the same order as np.unique(block))."""
+    n = len(columns)
+    M, v = np.zeros((BLOCKS**2, n, n)), np.zeros((BLOCKS**2, n))
+    flat = u * np.exp(-1j * model)
+    for (a, b), q in zip(at, block):
+        s = np.s_[a:a + size, b:b + size]
+        on = np.abs(u[s]) > 0
+        z = flat[s][on]
+        left = np.angle(z * np.conj(z.sum()))
+        w = np.abs(z) / (1 + left**2)                                    # 1 rad away: half the weight
+        A = np.stack([c[s][on] for c in columns], 1)
+        A = A - (w @ A) / w.sum()
+        left = left - (w @ left) / w.sum()
+        M[q] += (A * w[:, None]).T @ A
+        v[q] += (A * w[:, None]).T @ left
+    solve = lambda m, y: np.linalg.pinv(m, rcond=1e-9, hermitian=True) @ y            # noqa: E731
+    return solve(M.sum(0), v.sum(0)), np.array([solve(M.sum(0) - M[q], v.sum(0) - v[q]) for q in np.unique(block)])
 
 
 def _jackknife(values) -> np.ndarray:
@@ -221,9 +225,11 @@ def _jackknife(values) -> np.ndarray:
 def fit_height_trend(ifg, layers: int = 6, say=log.info) -> HeightTrend | None:
     """All the steps, on an interferogram.Interferogram. None if the relief or the coherence is not enough."""
     height = ifg.height - ifg.meta["sea_level_m"]
-    u, h, y, x = _shrink(ifg, height)
+    u, h, y, x, f = _shrink(ifg, height)
     on = np.abs(u) > 0
-    if on.sum() < 500:
+    size = int(min(round(WINDOW_M / CELL_M), min(u.shape) // 2))
+    at, block = _windows(u, size) if size >= 6 else ([], np.array([]))
+    if len(np.unique(block)) < 6:
         log.warning("  air: not enough coherent ground to compare phase and altitude")
         return None
     low, high = np.percentile(h[on], [1, 99])
@@ -232,76 +238,81 @@ def fit_height_trend(ifg, layers: int = 6, say=log.info) -> HeightTrend | None:
         return None
     lam, inc = ifg.meta["wavelength_m"], ifg.baseline["incidence_deg"]
     per_unit = float(phase_per_metre(1.0, lam, inc))
-    s, down, right = _search(u, h, y, x, MAX_DN * abs(per_unit))
 
-    # ---- 2. refine. middle: heights around their mean, the numbers are better behaved
-    middle = float(np.average(h[on], weights=np.abs(u[on])))
-    A = np.column_stack([np.ones(on.sum()), h[on] - middle, y[on], x[on]])
-    block = (np.minimum((y[on] + 0.5) * BLOCKS, BLOCKS - 1).astype(int) * BLOCKS + np.minimum((x[on] + 0.5) * BLOCKS, BLOCKS - 1).astype(int))
-    p = np.array([0.0, s, down, right])
-    p[0] = np.angle(np.sum(u[on] * np.exp(-1j * A @ p)))
-    for _ in range(20):
-        left = np.angle(u[on] * np.exp(-1j * A @ p))
-        weight = np.abs(u[on]) / (1 + left**2)                          # 1 rad away: half the weight
-        step, without = _solve(A, left, weight, block)
-        p = p + step
-        if max(abs(step[1]) * (high - low), *np.abs(step[[0, 2, 3]])) < 1e-3:
-            break
-    left = np.angle(u[on] * np.exp(-1j * A @ p))
-    weight = np.abs(u[on])
-    slope = float(p[1])
-    # without the altitude, a plane alone explains a part of the relief: compare with the best plane
-    whole = left + A @ p
-    plane = A[:, [0, 2, 3]]
-    alone = _solve(plane, whole, weight, block)[0]
-    rms = lambda v: float(np.sqrt(np.average(v**2, weights=weight)))     # noqa: E731
-
-    # ---- 4. profile: the phase at each edge, straight in between
-    count = int(np.clip((high - low) // 150, 1, layers))
-    edges = np.linspace(low, high, count + 1)
-    at = np.clip((h[on] - low) / (edges[1] - edges[0]), 0, count)
-    k = np.minimum(at.astype(int), count - 1)
-    hats = np.zeros((k.size, count + 1))
-    hats[np.arange(k.size), k], hats[np.arange(k.size), k + 1] = 1 - (at - k), at - k
-    # the few heights outside of the layers would bend the first and the last one
-    inside = np.where((h[on] >= low) & (h[on] <= high), weight / (1 + left**2), 0)
-    broken = np.column_stack([hats, A[:, 2:]])
-    c, c_without = _solve(broken, left, inside, block)
-    thick = edges[1] - edges[0]
-    profile = slope + np.diff(c[:count + 1]) / thick
-
-    # ---- 3. uncertainty, with the part of the tilt that is subtracted as orbit error
-    per_h, per_r = look_angle_slopes(ifg.baseline["range_m"], inc)
-    across = float(p[3] + 2 * np.pi * ifg.meta["ramp_turns"][1])          # what was removed before counts too
-    believe = abs(across) > np.pi
-    share = per_h / (per_r * ifg.meta["range_span_m"])                    # slope with height that goes with 1 rad of tilt, if from Bn
-    fake, fake_broken = _pretended([A, broken], weight, on, rms(left))
-    sub = share if believe else 0.0
-    error = max(float(np.std(fake[:, 1])), float(_jackknife(without)[1]))
-    dn_error = max(float(np.std(fake[:, 1] - sub * fake[:, 3])), float(_jackknife(without[:, 1] - sub * without[:, 3])))
-    profile_error = np.maximum(_jackknife(np.diff(c_without[:, :count + 1], axis=1) / thick - sub * c_without[:, -1:]),
-                               np.std(np.diff(fake_broken[:, :count + 1], axis=1) / thick - sub * fake_broken[:, -1:], axis=0))
-    for q in range(count):                                              # seen in one or two places only: the jackknife is blind
-        if len(np.unique(block[(k == q) & (inside > 0)])) < 4:
-            profile[q] = profile_error[q] = np.nan
+    # ---- 1. search. The step: 2 units of N
+    slopes = np.arange(-MAX_DN, MAX_DN + 1, 2.0) * abs(per_unit)
+    score, tilts = _search(u, h, at, block, size, slopes)
+    total = score.sum(axis=0)
+    best = np.unravel_index(np.argmax(total), total.shape)
+    cells = 1 / (y[1, 0] - y[0, 0]), 1 / (x[0, 1] - x[0, 0])              # in the whole image
+    to_tilt = 2 * np.pi * np.array(cells)
+    s, down, right = _peak(total, slopes, tilts)
 
     # ---- the orbit
-    orbit_bn = -across * lam / (4 * np.pi) / (per_r * ifg.meta["range_span_m"])
+    per_h, per_r = look_angle_slopes(ifg.baseline["range_m"], inc)
+    share = per_h / (per_r * ifg.meta["range_span_m"])                    # slope with height that goes with 1 rad of tilt, if from Bn
+    before = 2 * np.pi * ifg.meta["ramp_turns"][1]                        # what was removed before counts too
+
+    # ---- 2. refine
+    p = np.array([s, down * to_tilt[0], right * to_tilt[1]])
+    for _ in range(10):
+        step, without = _refine(u, [h, y, x], p[0] * h + p[1] * y + p[2] * x, at, block, size)
+        p = p + step
+        if max(abs(step[0]) * (high - low), *np.abs(step[1:])) < 1e-3:
+            break
+    slope, across = float(p[0]), float(p[2] + before)
+    believe = abs(across) > np.pi
+    sub = share if believe else 0.0
+
+    # ---- 3. uncertainty, with the part of the tilt that is subtracted as orbit error
+    rng = np.random.default_rng(0)
+    used = np.unique(block)
+    drawn = []
+    for _ in range(200):
+        times = np.bincount(rng.choice(used, used.size), minlength=BLOCKS**2).astype(np.float32)
+        a, _, c = _peak(np.tensordot(times, score, 1), slopes, tilts)
+        drawn.append((a, c * to_tilt[1]))
+    drawn = np.array(drawn)
+    error = CAUTION * max(float(np.std(drawn[:, 0])), float(_jackknife(without)[0]))
+    dn_error = CAUTION * max(float(np.std(drawn[:, 0] - sub * drawn[:, 1])), float(_jackknife(without[:, 0] - sub * without[:, 2])))
+
+    # ---- 4. vote, against the best tilt without any trend
+    zero = len(slopes) // 2
+    flat = np.unravel_index(np.argmax(total[zero]), total[zero].shape)
+    vote = float(np.mean(score[used][:, best[0], best[1], best[2]] > score[used][:, zero, flat[0], flat[1]])) if best[0] != zero else 0.0
+
+    # ---- 5. profile: the phase at each edge, straight in between
+    count = int(np.clip((high - low) // 150, 1, layers))
+    edges = np.linspace(low, high, count + 1)
+    thick = edges[1] - edges[0]
+    place = np.clip((h - low) / thick, 0, count)
+    columns = [np.clip(1 - np.abs(place - k), 0, None) for k in range(count + 1)]
+    model = p[0] * h + p[1] * y + p[2] * x
+    c, c_without = _refine(u, [*columns, y, x], model, at, block, size)
+    profile = slope + np.diff(c[:count + 1]) / thick - sub * across
+    # the size of its error: the layers alone, plus that of the tilt
+    profile_error = CAUTION * np.hypot(_jackknife(np.diff(c_without[:, :count + 1], axis=1) / thick), sub * np.std(drawn[:, 1]))
+    q = np.minimum(place.astype(int), count - 1)
+    where = (y + 0.5) * BLOCKS // 1 * BLOCKS + (x + 0.5) * BLOCKS // 1
+    for k in range(count):                                               # seen in a few places only: the jackknife is blind
+        if len(np.unique(where[on & (q == k)])) < 4:
+            profile[k] = profile_error[k] = np.nan
+
     orbit_slope = share * across
-    minus = orbit_slope if believe else 0.0
-    curve = slope * (edges - middle) + c[:count + 1] + p[0]
-    out = HeightTrend(slope, error, float(p[0] - slope * middle), (float(p[2]), float(p[3])), (slope - minus) / per_unit, dn_error / abs(per_unit),
-                      orbit_slope / per_unit, orbit_bn, believe, rms(whole - plane @ alone), rms(left), edges, (profile - minus) / per_unit,
-                      profile_error / abs(per_unit), curve, ifg.meta.get("demo_air"))
-    mm = 1000 * lam / (4 * np.pi)
+    orbit_bn = -across * lam / (4 * np.pi) / (per_r * ifg.meta["range_span_m"])
+    offset = float(np.angle(np.sum(u * np.exp(-1j * model))))
+    out = HeightTrend(slope, error, offset, (float(p[1]), float(p[2])), (slope - sub * across) / per_unit, dn_error / abs(per_unit), orbit_slope / per_unit,
+                      orbit_bn, believe, vote, slopes, total.max(axis=(1, 2)) / sum(np.abs(u[a:a + size, b:b + size]).sum() for a, b in at),
+                      edges, profile / per_unit, profile_error / abs(per_unit), size * f[0], ifg.meta.get("demo_air"))
     say(f"air: the phase changes by {1000 * slope:+.2f} +- {1000 * error:.2f} rad per 1000 m of altitude ({low:.0f} to {high:.0f} m). The refractive "
         f"index changed by dN = {out.dn:+.1f} +- {out.dn_error:.1f} (millionths) between the two dates")
-    say(f"air: phase around a plane {out.before:.2f} rad rms ({out.before * mm:.1f} mm), {out.after:.2f} rad ({out.after * mm:.1f} mm) once the altitude is removed too: "
-        f"the altitude explains {100 * out.explained:.0f} % of it")
-    say(f"air: the tilt across the image is worth {orbit_bn:+.1f} m of error on Bn, that is {out.orbit_dn:+.1f} on dN (tilt: {across / (2 * np.pi):+.1f} turn = {abs(across) * lam / (4 * np.pi) * 100:.1f} cm of path): "
-        + ("too much for the air, taken from the orbits and subtracted from dN" if believe else "small, not subtracted, count it as an uncertainty"))
+    say(f"air: neighbours agree at {100 * out.agreement.max():.0f} % with this trend, {100 * out.agreement[zero]:.0f} % without; it helps in "
+        f"{100 * vote:.0f} % of the {used.size} blocks of the image")
+    say(f"air: the tilt across the image is worth {orbit_bn:+.1f} m of error on Bn, that is {out.orbit_dn:+.1f} on dN (tilt: {across / (2 * np.pi):+.1f} turn = "
+        f"{abs(across) * lam / (4 * np.pi) * 100:.1f} cm of path): " + ("taken from the orbits and subtracted from dN" if believe else
+                                                                       "small, not subtracted, count it as an uncertainty"))
     if not out.clear:
-        log.warning("  air: this trend is not reliable (within its uncertainty, or it explains too little: noise, turbulence, a summit that moves?). "
+        log.warning("  air: this trend is not reliable (within its uncertainty, or it helps in too few places: noise, turbulence, a summit that moves?). "
                     "Prefer the image without this correction, and don't read dN as weather")
     return out
 

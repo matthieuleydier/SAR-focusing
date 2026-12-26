@@ -71,6 +71,7 @@ The README has the [full layout](README.md#layout). To find your way:
 | Interferograms computed in radar geometry, then put on the map | the map grid is the same for all dates |
 | Interferograms have their own screen in the app | The map must not be overloaded (asked by the owner). One step at a time, one interferogram at most on the map |
 | Air: only the part that follows the altitude, on one pair | Chosen by the owner before a weather model or a stack of 15-20 images. The step 4 image stays available: a movement can look the same |
+| Air: neighbours are compared, the phase is never unwrapped along the line | One line through the whole image failed on the first real pair: turbulence over several turns, and an "explained variance" that was high by construction |
 | Known fringes (sea, relief) removed *before* averaging | Otherwise steep slopes look incoherent. `raw()` and `flattened()` put them back |
 
 ## Conventions that are easy to break
@@ -108,7 +109,7 @@ The README has the [full layout](README.md#layout). To find your way:
 | Image on the map | Tested on simulated images. **Not confirmed on a real product yet**: look at the "position check" line in the log and at `map_5_check.png` |
 | Interferograms | Tested on simulated pairs, one of them from raw data through our focusing: the tests accept 0.15 rad of mean error at most, 0.35 rad of spread. **No real pair yet** |
 | Interferograms, IW | Tested on simulated pairs: drawn over Briancon, and 3 short IW1 bursts from raw data through our focusing (0.02 rad of slow error at full coherence). One real pair ran on 2026-12-26 (Briancon, S1A 2023-07-20 / 08-01, VV IW1): coherence 0.48, seam corrected to 0.02 rad; not compared with another processor. EW: same code, never tested |
-| Air, phase against altitude | Simulated air: the profile of refractive index comes back within its uncertainty (random turbulences fitted the same way). The real Briancon pair gives a clear trend, 4.4 m of error on Bn subtracted; not confirmed by a weather model. A rising summit imitates it (`clear` is a rule of thumb) |
+| Air, phase against altitude | Simulated air: the profile of refractive index comes back within its uncertainty (bootstrap x 2, factor from simulations). The real Briancon pair gives a clear trend; not confirmed by a weather model. A rising summit imitates it (`clear` is a rule of thumb) |
 | Instrument delay | From ESA's annotations for S1A, S1B, S1C; a guess for S1D |
 
 Known simplifications: no secondary range compression, no antenna pattern or radiometric calibration, one velocity
