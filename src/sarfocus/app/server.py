@@ -20,7 +20,7 @@ Long jobs (download, focus) run in a background thread; the page polls their pro
     POST /api/map               {index | product}  -> {job}: put an image already focused on the map
     GET  /api/pairs             focused images that can interfere (Bn, Bt), and the interferograms already made
     POST /api/ifg               {a, b, pol, height} -> {job}: interferogram of two focused products
-    POST /api/ifg_demo          {bn, days}         -> {job}: two simulated passes, no download
+    POST /api/ifg_demo          {bn, days, mode}   -> {job}: two simulated passes, no download
     POST /api/demo              {mode}             -> {job}: synthetic product, no download
     GET  /api/modes             what SM, IW, EW, WV are, for the explanations in the page
     GET  /api/jobs/<id>         {state, progress, message, log, result}
@@ -402,12 +402,12 @@ class App:
         images = {im["product"]: im for im in focused_images(self.ws)}
         missing = [n for n in (b["a"], b["b"]) if n not in images]
         if missing:
-            raise FileNotFoundError(f"{missing[0]} is not a focused Stripmap image: focus it first")
+            raise FileNotFoundError(f"{missing[0]} is not a focused image (SM, IW or EW): focus it first")
         a, c = images[b["a"]], images[b["b"]]
         pols = sorted(set(a["files"]) & set(c["files"]))
         pol = (b.get("pol") or (pols[0] if pols else "")).lower()
         if pol not in pols:
-            raise ValueError(f"both images need the same polarisation; in common: {', '.join(pols) or 'none'}")
+            raise ValueError(f"both images need the same polarisation and sub-swath; in common: {', '.join(pols) or 'none'}")
         height = float(b["height"]) if b.get("height") not in (None, "") else None
         out = self.ws.pair_dir(a["product"], c["product"], pol)
 
@@ -422,7 +422,10 @@ class App:
         bn, days = float(b.get("bn") or 0), float(b.get("days") or 0)
         if abs(bn) > 5000 or not 0 < days <= 3650:
             raise ValueError("choose a Bn under 5000 m, and between 1 and 3650 days")
-        return self.start_job("focus", "simulated interferogram", lambda job: self.ifg_result(run_ifg_demo(self.ws, bn, days))).to_dict()
+        mode = str(b.get("mode") or "sm").lower()
+        if mode not in ("sm", "iw"):
+            raise ValueError("a simulated pair is sm or iw")
+        return self.start_job("focus", "simulated interferogram", lambda job: self.ifg_result(run_ifg_demo(self.ws, bn, days, mode=mode))).to_dict()
 
     def api_modes(self, _q):
         return {"modes": describe_modes()}

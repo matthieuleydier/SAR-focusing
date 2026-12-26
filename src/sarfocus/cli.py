@@ -295,7 +295,7 @@ def cmd_pairs(a, ws: Workspace):
     from .features.pairs import find_pairs
     groups = find_pairs(ws)
     if not groups:
-        raise SystemExit(f"no focused Stripmap image in {ws.outputs}: `sarfocus focus` two dates of the same relative orbit first, "
+        raise SystemExit(f"no focused image (SM, IW or EW) in {ws.outputs}: `sarfocus focus` two dates of the same relative orbit first, "
                          "or try `sarfocus ifg --demo`")
     n = 0
     for g in groups:
@@ -326,7 +326,7 @@ def cmd_pairs(a, ws: Workspace):
 def cmd_ifg(a, ws: Workspace):
     from .pipeline import interfere_products, run_ifg_demo
     if a.demo:
-        out = run_ifg_demo(ws, a.bn, a.days, plots=not a.no_plots)
+        out = run_ifg_demo(ws, a.bn, a.days, plots=not a.no_plots, mode=a.mode)
     else:
         from .features.pairs import find_pairs, focused_images
         if len(a.pair) == 2:
@@ -334,7 +334,7 @@ def cmd_ifg(a, ws: Workspace):
             images = {im["product"]: im for im in focused_images(ws)}
             for name in names:
                 if name not in images:
-                    raise SystemExit(f"{name} is not a focused Stripmap image: `sarfocus focus` it first")
+                    raise SystemExit(f"{name} is not a focused image (SM, IW or EW): `sarfocus focus` it first")
             images = [images[name] for name in names]
             pols = sorted(set(images[0]["files"]) & set(images[1]["files"]))
         else:
@@ -349,9 +349,12 @@ def cmd_ifg(a, ws: Workspace):
             p = pairs[int(a.pair[0]) if a.pair else 0]
             images = {im["product"]: im for im in focused_images(ws)}
             images, pols = [images[p["a"]], images[p["b"]]], p["pols"]
-        pol = a.pol.lower() if a.pol else (pols[0] if pols else None)
-        if pol not in pols:
-            raise SystemExit(f"both images need the same polarisation; in common: {', '.join(pols) or 'none'}")
+        fit = [p for p in pols if not a.pol or p == a.pol.lower() or p.split("_")[0] == a.pol.lower()]
+        if not fit:
+            raise SystemExit(f"both images need the same polarisation and sub-swath; in common: {', '.join(pols) or 'none'}")
+        pol = fit[0]
+        if len(fit) > 1:
+            log.info(f"making {pol}; `--pol` chooses another one: {', '.join(fit[1:])}")
         out = ws.pair_dir(images[0]["product"], images[1]["product"], pol)
         interfere_products(images[0]["files"][pol], images[1]["files"][pol], out, height=a.height, plots=not a.no_plots, keep_ramp=a.keep_ramp)
     if not a.no_plots:
@@ -474,14 +477,15 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("pairs", cmd_pairs, "which focused images can make an interferogram? Bn and Bt of every pair")
     p.add_argument("--no-plots", action="store_true", help="only the table")
 
-    p = add("ifg", cmd_ifg, "make the interferogram of two focused Stripmap images of the same orbit and place")
+    p = add("ifg", cmd_ifg, "make the interferogram of two focused images (SM, IW, EW) of the same orbit and place")
     p.add_argument("pair", nargs="*", metavar="N | A B", help="number of a pair (see `sarfocus pairs`), or two products: path, name or "
                    "search number (default: the only possible pair)")
-    p.add_argument("--pol", help="hh, hv, vv or vh (default: the first one in common)")
+    p.add_argument("--pol", help="hh, hv, vv or vh, in IW and EW also with the sub-swath: vv_iw2 (default: the first one in common)")
     p.add_argument("--height", type=float, help="same height everywhere, in m above the sea (default: terrain downloaded)")
     p.add_argument("--keep-ramp", action="store_true", help="keep the few parallel fringes left by the errors of the orbits")
     p.add_argument("--open", action="store_true", help="open the viewer in the browser")
-    p.add_argument("--demo", action="store_true", help="try it on two simulated passes over a real island")
+    p.add_argument("--demo", action="store_true", help="try it on two simulated passes over real terrain")
+    p.add_argument("--mode", choices=("sm", "iw"), default="sm", help="demo: sm = Stripmap over Ischia (default), iw = bursts over Briancon")
     p.add_argument("--bn", type=float, default=150, help="demo: normal baseline in m (default 150)")
     p.add_argument("--days", type=float, default=12, help="demo: days between the two passes (default 12)")
     p.add_argument("--no-plots", action="store_true", help="only the viewer, without the pedagogic figures")

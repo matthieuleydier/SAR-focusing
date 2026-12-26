@@ -579,7 +579,9 @@ def interfere_products(ref, sec, out_dir, height: float | None = None, plots: bo
     if plots:
         _save(interferogram_viz.plot_baselines(ifg), fig / "ifg_1_baselines.png")
         _save(interferogram_viz.plot_coregistration(ifg), fig / "ifg_2_coregistration.png")
-        _save(interferogram_viz.plot_why(ifg, ref, interferogram.aligner(ifg, grids, sec)), fig / "ifg_3_why.png")
+        if ifg.offsets.seams:
+            _save(interferogram_viz.plot_seams(ifg), fig / "ifg_2b_seams.png")
+        _save(interferogram_viz.plot_why(ifg, ref, interferogram.aligner(ifg, grids, ref, sec)), fig / "ifg_3_why.png")
         _save(interferogram_viz.plot_flat_earth(ifg), fig / "ifg_4_flat_earth.png")
         _save(interferogram_viz.plot_relief(ifg), fig / "ifg_5_relief.png")
         _save(interferogram_viz.plot_coherence(ifg), fig / "ifg_6_coherence.png")
@@ -590,21 +592,25 @@ def interfere_products(ref, sec, out_dir, height: float | None = None, plots: bo
     return ifg
 
 
-def run_ifg_demo(ws, bn: float = 150.0, days: float = 12.0, plots: bool = True) -> Path:
-    """`sarfocus ifg --demo`: two passes over Ischia, simulated from its terrain. The first image is always the
-    same, so several demos can be compared (other Bn, other Bt). Returns the folder of the interferogram."""
-    from .features.pair_demo import demo_terrain, simulate_pair
-    ref_path = ws.outputs / "S1X_DEMO_IFG_REF" / "slc_hh.npz"
-    terrain = demo_terrain()
+def run_ifg_demo(ws, bn: float = 150.0, days: float = 12.0, plots: bool = True, mode: str = "sm") -> Path:
+    """`sarfocus ifg --demo`: two passes over Ischia (Stripmap) or Briancon (IW), simulated from the terrain. The first image is
+    always the same, so several demos can be compared (other Bn, other Bt). Returns the folder of the interferogram."""
+    from .features.pair_demo import BRIANCON, ISCHIA, demo_name, demo_terrain, simulate_pair
+    mode = mode.upper()
+    if mode not in ("SM", "IW"):
+        raise ValueError(f"no simulated pair in {mode}: choose sm or iw")
+    aoi, key = (ISCHIA, "hh") if mode == "SM" else (BRIANCON, "vv_iw1")
+    ref_path = ws.outputs / demo_name(mode) / f"slc_{key}.npz"
+    terrain = demo_terrain(aoi)
     first = SLC.load(ref_path) if ref_path.exists() else None
     if first is not None and first.meta.get("demo_terrain") != terrain.source:
         first = None                                 # made with (or without) the internet, unlike today
-    log.info(f"simulating two passes over Ischia, {bn:g} m and {days:g} days apart (about half a minute)...")
-    ref, sec, terrain, _ = simulate_pair(bn, days, terrain=terrain, first=first)
+    log.info(f"simulating two {mode} passes over {aoi.name.split()[0]}, {bn:g} m and {days:g} days apart (about half a minute)...")
+    ref, sec, terrain, _ = simulate_pair(bn, days, terrain=terrain, first=first, mode=mode)
     if first is None:
         ref.save(ref_path)
-    path = sec.save(ws.outputs / sec.meta["product"] / "slc_hh.npz")
-    out = ws.pair_dir("S1X_DEMO_IFG_REF", path.parent.name, "hh")
+    path = sec.save(ws.outputs / sec.meta["product"] / f"slc_{key}.npz")
+    out = ws.pair_dir(demo_name(mode), path.parent.name, key)
     interfere_products(ref, sec, out, terrain=terrain, plots=plots)
     return out
 
@@ -670,6 +676,7 @@ CAPTIONS = [
     ("map_5", "On the map, 5: is it in the right place?"),
     ("map_6", "On the map, 6: what do we gain by zooming in?"),
     ("ifg_1", "Interferogram, 1: Bn and Bt, how far apart were the two passes?"),
+    ("ifg_2b", "Interferogram, 2b: IW, are the bursts aligned to 1/1000 line?"),
     ("ifg_2", "Interferogram, 2: do both images show the same ground in each pixel?"),
     ("ifg_3", "Interferogram, 3: one phase is noise, the difference of two is not"),
     ("ifg_4", "Interferogram, 4: removing the fringes of a flat earth"),

@@ -53,6 +53,9 @@ class SLC:
     """
     data: np.ndarray
     meta: dict = field(default_factory=dict)
+    # IW and EW: lines that a burst shares with its neighbours and that are not shown in `data`, needed by the
+    # interferograms (features/strips.py): "burst_<k>_before" and "burst_<k>_after"
+    extra: dict = field(default_factory=dict)
 
     # ------------------------------------------------------------------ views
     @property
@@ -88,6 +91,7 @@ class SLC:
         meta["first_echo"] = meta.get("first_echo", 0) + r0
         if "azimuth_time_s" in meta and "prf_hz" in meta:
             meta["azimuth_time_s"] = meta["azimuth_time_s"] + r0 / meta["prf_hz"]
+        meta.pop("bursts", None)                      # their line numbers are those of the whole image
         return SLC(self.data[rows, cols].copy(), meta)
 
     def multilook(self, az: int = 1, rg: int = 1) -> "SLC":
@@ -118,7 +122,7 @@ class SLC:
     def save(self, path) -> Path:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        np.savez(path, data=self.data, meta=np.array(json.dumps(self.meta, default=_json_default)))
+        np.savez(path, data=self.data, meta=np.array(json.dumps(self.meta, default=_json_default)), **self.extra)
         return path
 
     @classmethod
@@ -128,8 +132,8 @@ class SLC:
             meta_path = path.with_name("slc_meta.json")
             meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
             return cls(np.load(path, mmap_mode="r" if mmap else None), meta)
-        z = np.load(path)
-        return cls(z["data"], json.loads(str(z["meta"])))
+        with np.load(path) as z:
+            return cls(z["data"], json.loads(str(z["meta"])), {k: z[k] for k in z.files if k not in ("data", "meta")})
 
     @staticmethod
     def peek(path) -> "SLCHeader":

@@ -20,7 +20,7 @@ intermediate result and has a plot, so you can *see* what each step does.
 | 4 | Azimuth compression | Matched filter on the Doppler phase history, then inverse FFT | `sarfocus/azimuth_compression.py` | ✅ |
 | 5 | SLC products | Amplitude (dB), phase | `sarfocus/slc.py` | ✅ |
 | 10 | On the map | Each pixel of the map is looked up in the radar image, with the orbit and the terrain: north up, over OpenStreetMap | `sarfocus/mapping.py` | ✅ ([below](#putting-the-image-on-the-map)) |
-| 11 | Interferogram | Two dates, one difference of phases: relief, then movement of the ground, with Bn and Bt | `sarfocus/features/` | ✅ simulated pairs only so far ([below](#two-dates-the-interferogram)) |
+| 11 | Interferogram | Two dates, one difference of phases: relief, then movement of the ground, with Bn and Bt (SM, IW, EW) | `sarfocus/features/` | ✅ simulated pairs only so far ([below](#two-dates-the-interferogram)) |
 | — | Visualisation | Chirp, every pipeline step (amp + phase), impulse response vs. theory | `sarfocus/viz.py` | ✅ |
 | 1–5 on real data | Stripmap focusing | Orbit → effective velocity, Doppler centroid, squinted RDA on the real echoes, HH/HV SLCs | `sarfocus/stripmap/` | ✅ ([below](#focusing-the-real-product-range-doppler-algorithm)) |
 | 1–9 | IW and EW focusing (TOPS) | The beam rotates: unfold the Doppler, focus each burst, stitch bursts and sub-swaths | `sarfocus/tops/` | ✅ ([below](#the-other-modes-iw-ew-and-wv)), simulated data only so far |
@@ -247,6 +247,7 @@ The code: `mapping.py` (the five steps), `catalog/geoid.py`, `mapping_export.py`
 ```bash
 uv run sarfocus ifg --demo --open             # no product? two passes over Ischia, simulated from its real terrain
 uv run sarfocus ifg --demo --bn 40 --days 36  # the same with another Bn and Bt: compare them
+uv run sarfocus ifg --demo --mode iw --bn 60  # IW: three bursts over the mountains around Briançon
 uv run sarfocus pairs                         # which of your focused images can interfere? Bn and Bt of each pair
 uv run sarfocus ifg 0 --open                  # pair number 0 of that list (or two product names)
 ```
@@ -268,6 +269,7 @@ Two numbers describe a pair:
 |--------|--------------|
 | `1_baselines` | How far apart were the two passes, and what does it change? |
 | `2_coregistration` | Do both images show the same ground in each pixel? 1/10 pixel is needed |
+| `2b_seams` | IW and EW only: are the bursts aligned to 1/1000 line? See [below](#iw-the-seams-between-the-bursts) |
 | `3_why` | Why subtract two noises? |
 | `4_flat_earth` | Where do most fringes come from? From the geometry: computed, removed |
 | `5_relief` | Are the remaining ones the relief? Compared with the terrain model, then removed |
@@ -283,18 +285,35 @@ at a time go on the map (*show on the map*), transparent where the coherence is 
 
 ![The interferogram screen of the app](docs/img/15_ifg_app.png)
 
-To make one with **real images**: search Stripmap over your area, tick two dates *of the same row* of the timeline (same relative orbit), download both,
+To make one with **real images**: search SM or IW over your area, tick two dates *of the same row* of the timeline (same relative orbit), download both,
 and focus both on the *same area*. The files go to `outputs/interferograms/<pair>/`; `index.html` is the viewer, and works on its own.
 
-- **Not tried on a real pair yet.** The demo draws its images directly; a test also sends two passes through raw data and our own focusing.
+- **Not tried on a real pair yet**, SM or IW. The demos draw their images directly; two tests also send two passes through raw data and our own
+  focusing (Stripmap, and three IW1 bursts).
 - In the demo, the relief is real, but the orbits, the fields and the 5 cm of uplift are invented, and there is no atmosphere. In a real
   interferogram, the atmosphere adds slow variations of phase, often as large as a small movement: one pair alone can't tell them apart.
 - **The orbits** of the raw data are a few metres wrong: the images are aligned on their own speckle, and the few parallel fringes this error leaves are
   measured and removed. A very wide movement would look the same: `--keep-ramp` keeps them.
 - A full Stripmap block (7000 x 21000 samples) takes 2 to 3 minutes and about 4 GB of memory; your area alone, much less.
-- The phase is not unwrapped: you see fringes, not metres. No common-band filter. Stripmap only: IW needs a much finer alignment along the track.
+- The phase is not unwrapped: you see fringes, not metres. No common-band filter.
 
-The code: `features/baseline.py` (Bn, Bt), `features/interferogram.py` (the seven steps), `features/pairs.py`, `features/pair_demo.py` (the simulated
+#### IW: the seams between the bursts
+
+In IW the beam rotates during each burst, so the Doppler centroid runs over ~5000 Hz, then jumps back at the next burst. Reading an
+image a little too early or too late then gives a phase error *proportional to this Doppler*: with only 1/50 of a line (28 cm), a false slope in each
+burst and a jump of 1.2 rad at each seam. In Stripmap the same error would not be seen.
+
+![The seams of the bursts](docs/img/16_ifg_seams.png)
+
+- Each burst is resampled on its own, with its running Doppler removed before and put back after (`features/strips.py`).
+- Two bursts see the ground around their seam, with Doppler centroids ~5000 Hz apart. Relief and movement are the same for both, so the
+  difference of their two interferograms shows only the error of alignment, to better than 1/1000 line (*Enhanced Spectral Diversity*).
+  The focusing now keeps these shared lines: **IW images focused before this must be focused again**.
+- The area must contain a seam (bursts are ~20 km long). If not, the alignment stays that of the patches, about 1/100 line, and a slow
+  variation of up to ~1 rad from top to bottom can be left.
+- One interferogram per sub-swath: `--pol vv_iw2` chooses. They are not merged. EW uses the same code but was not tested, even simulated.
+
+The code: `features/baseline.py` (Bn, Bt), `features/interferogram.py` (the steps), `features/strips.py` (bursts), `features/pairs.py`, `features/pair_demo.py` (the simulated
 passes), `features/interferogram_viz.py` (figures), `features/interferogram_export.py` (viewer and files).
 
 ### Where things go

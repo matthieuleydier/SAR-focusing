@@ -26,7 +26,7 @@
     width: 100%; padding: 5px 7px; border: 1px solid #bbb; border-radius: 5px; background: #fff; }
   .row { display: flex; gap: 6px; align-items: end; } .row > * { flex: 1; }
   button { padding: 6px 10px; border: 1px solid #999; border-radius: 5px; background: #fff; cursor: pointer; }
-  button:hover:not(:disabled) { background: #eee; } button:disabled { opacity: .5; cursor: default; }
+  button:hover:not(:disabled):not(.primary) { background: #eee; } button:disabled { opacity: .5; cursor: default; }
   button.on, button.on:hover:not(:disabled) { background: var(--ink); color: #fff; border-color: var(--ink); }
   button.primary { background: var(--asc); color: #fff; border-color: var(--asc); font-weight: 600; width: 100%;
                    padding: 9px; margin-top: 12px; }
@@ -241,7 +241,8 @@
     <h2>Already made</h2>
     <div id="made"></div>
     <h2>Try it without any product</h2>
-    <div class="hint">Two passes over Ischia, simulated from its relief. The summit rises by 5 cm in between (invented): find it. Then change Bn and Bt.</div>
+    <div class="hint">Two passes simulated from the real relief. The highest summit rises by 5 cm in between (invented): find it. Then change Bn and Bt.</div>
+    <div class="row"><select id="d-mode"><option value="sm">Stripmap (SM), Ischia</option><option value="iw">IW, Briançon: 3 bursts</option></select></div>
     <div class="row">
       <div><label>Bn (m)</label><input id="d-bn" type="number" value="150" step="50"></div>
       <div><label>Bt (days)</label><input id="d-days" type="number" value="12" min="1" step="1"></div>
@@ -253,7 +254,7 @@
       <h1>Two images, one measurement</h1>
       <p>The phase of one image looks like noise. The <b>difference</b> between the phases of two images of the same place, taken from almost the same point of the sky, draws the relief and the movements of the ground.</p>
       <p>To make one with real images:</p>
-      <ol><li>on the map, search Stripmap (SM) acquisitions of your area;</li>
+      <ol><li>on the map, search SM or IW acquisitions of your area;</li>
       <li>tick two dates <b>of the same row</b> of the timeline (same relative orbit and same pass);</li>
       <li>download both, then focus both with <b>only my area</b>, the same area;</li>
       <li>come back here: the two dates are on the chart, with their Bn and Bt.</li></ol>
@@ -756,7 +757,8 @@ const outName = (p) => p.safe ? p.safe.split(/[\\/]/).pop().replace(/\.SAFE$/, '
 // can the ticked rows make an interferogram? '' = yes
 function pairProblem(ps) {
   if (ps.length !== 2) return 'tick two dates of the same row of the timeline';
-  if (ps.some(p => p.mode !== 'SM')) return 'Stripmap (SM) only for now';
+  if (ps.some(p => p.mode === 'WV')) return 'not possible with WV: choose SM, IW or EW';
+  if (ps[0].mode !== ps[1].mode) return 'not the same mode';
   if (ps[0].relative_orbit !== ps[1].relative_orbit || ps[0].orbit_direction !== ps[1].orbit_direction) return 'not the same relative orbit: the satellite must come back to the same place';
   return ps.every(p => p.slcs.length) ? '' : 'download and focus both first, on the same area';
 }
@@ -809,12 +811,12 @@ function drawNet() {
 }
 function drawPair(g, p) {
   const box = $('pair'); box.style.display = ifg.pick.length === 2 ? '' : 'none'; if (ifg.pick.length !== 2) return;
-  if (!p) { box.textContent = 'These two images have too little ground in common, or no common polarisation: focus the same area in both.'; return; }
+  if (!p) { box.textContent = 'These two images have too little ground in common, or no common polarisation or sub-swath: focus the same area in both.'; return; }
   const ha = p.height_of_ambiguity;
   box.innerHTML = `<b>${p.date_a} → ${p.date_b}</b><div class="big"><span style="color:#187a3d">Bn ${signed(p.bn)} m</span> · Bt ${p.bt_days.toFixed(0)} days</div>` +
     `<div class="hint">one fringe = ${ha ? ha.toFixed(0) + ' m of height' : 'no relief'}, or 2.8 cm of movement. ${Math.round(100 * p.overlap)} % of ground in common.</div>` +
     '<div class="row"><select id="p-pol"></select><button id="p-go" class="primary" style="margin:0; flex:2">≋ Make it</button></div>';
-  p.pols.forEach(q => $('p-pol').add(new Option(q.toUpperCase(), q)));
+  p.pols.forEach(q => $('p-pol').add(new Option(q.replace('_', ' ').toUpperCase(), q)));
   $('p-go').disabled = state.busy.focus;
   $('p-go').onclick = () => runIfg('/api/ifg', { a: p.a, b: p.b, pol: $('p-pol').value });
 }
@@ -829,14 +831,14 @@ async function runIfg(path, body) {
     }, ['ijob', 'ilog']);
   } catch (e) { lock(false); toast(e.message); }
 }
-$('d-go').onclick = () => runIfg('/api/ifg_demo', { bn: $('d-bn').value, days: $('d-days').value });
+$('d-go').onclick = () => runIfg('/api/ifg_demo', { bn: $('d-bn').value, days: $('d-days').value, mode: $('d-mode').value });
 
 function drawMade() {
   const d = $('made'); d.innerHTML = ifg.made.length ? '' : '<div class="hint">Nothing yet.</div>';
   ifg.made.forEach(m => {
     const e = document.createElement('div'), t = document.createElement('b'), n = document.createElement('div'), b = document.createElement('button');
     e.className = 'made' + (m.name === ifg.shown ? ' on' : ''); t.textContent = `${m.date_a || '?'} → ${m.date_b || '?'}`; n.className = 'hint'; n.style.margin = 0;
-    n.textContent = `Bn ${signed(m.baseline.bn)} m · Bt ${m.baseline.bt_days.toFixed(0)} d · coherence ${m.coherence_land.toFixed(2)} · ${(m.polarisation || '').toUpperCase()}`;
+    n.textContent = `Bn ${signed(m.baseline.bn)} m · Bt ${m.baseline.bt_days.toFixed(0)} d · coherence ${m.coherence_land.toFixed(2)} · ${(m.polarisation || '').toUpperCase()}${m.swath ? ' ' + m.swath : ''}`;
     const on = fringes && fringes.name === m.name; b.textContent = on ? '× remove from the map' : '▦ show on the map'; b.title = 'only the filtered fringes, one interferogram at a time';
     b.onclick = (ev) => { ev.stopPropagation(); if (on) { dropFringes(); return drawMade(); }
       dropFringes(); const [w, s, E, north] = m.bounds, box = L.latLngBounds([s, w], [north, E]);

@@ -86,7 +86,7 @@ def _view(layers: dict, aspect: float, max_side: int) -> dict:
 
 def summary(ifg: Interferogram) -> dict:
     m = ifg.meta
-    return {"baseline": m["baseline"], "wavelength_m": m["wavelength_m"], "polarisation": m["polarisation"], "coherence_land": m["coherence_land"],
+    return {"baseline": m["baseline"], "wavelength_m": m["wavelength_m"], "polarisation": m["polarisation"], "swath": m.get("swath"), "coherence_land": m["coherence_land"],
             "date_a": str(m["ref"].get("start_time") or "")[:10], "date_b": str(m["sec"].get("start_time") or "")[:10],
             "a": str(m["ref"].get("product")).removesuffix(".SAFE"), "b": str(m["sec"].get("product")).removesuffix(".SAFE"), "ramp_turns": m["ramp_turns"], "shift_px": m["shift_px"],
             "cell_m": m["cell_m"], "terrain": m["terrain"]}
