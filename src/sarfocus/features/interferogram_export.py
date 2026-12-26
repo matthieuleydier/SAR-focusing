@@ -20,6 +20,7 @@ from pathlib import Path
 import numpy as np
 from scipy.ndimage import uniform_filter
 
+from ..colors import PHASE_CMAP
 from ..mapping import Geocoded, MapGrid, build_table, map_bounds
 from ..mapping_export import grey_range
 from .interferogram import Interferogram
@@ -113,14 +114,14 @@ def export(ifg: Interferogram, folder, mapped: dict | None = None, corrected=Non
         cut["filtered"] = cut["z"]
         views["map"] = _view(cut, 1.0, MAX_SIDE)
         coh = uniform_filter(np.nan_to_num(cut["coherence"]), 5)            # no isolated specks on the map
-        rgba = colormaps["twilight"]((np.angle(np.nan_to_num(cut["z"])) / (2 * np.pi)) + 0.5, bytes=True)
+        rgba = colormaps[PHASE_CMAP]((np.angle(np.nan_to_num(cut["z"])) / (2 * np.pi)) + 0.5, bytes=True)
         rgba[..., 3] = np.where(np.isfinite(cut["power"]), 255 * np.clip((coh - 0.25) / 0.15, 0, 1), 0).astype(np.uint8)
         Image.fromarray(rgba).save(folder / "fringes.png", compress_level=6)
         w, n = mapped["grid"].lonlat(r0 - 0.5, c0 - 0.5)
         e, s = mapped["grid"].lonlat(r1 - 0.5, c1 - 0.5)
         info["bounds"] = [float(w), float(s), float(e), float(n)]
     (folder / "ifg.json").write_text(json.dumps(info), encoding="utf-8")
-    lut = {k: (colormaps[k](np.arange(255) / 254)[:, :3] * 255).round().astype(int).tolist() for k in ("twilight", "hsv")}
+    lut = {k: (colormaps[c](np.arange(255) / 254)[:, :3] * 255).round().astype(int).tolist() for k, c in (("redblue", PHASE_CMAP), ("hsv", "hsv"))}
     data = json.dumps({**info, "views": views, "lut": lut}).replace("<", "\\u003c")
     page = folder / "index.html"
     page.write_text((STATIC / "interferogram.html").read_text(encoding="utf-8").replace("__INFO__", data), encoding="utf-8")

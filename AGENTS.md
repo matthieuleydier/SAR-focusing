@@ -35,7 +35,7 @@ uv run pytest tests/test_stripmap.py       # one file: do this while working
 uv run pytest                              # everything: about 4-5 minutes on 4 cores
 ```
 
-- Six test files take 45 s or more each (`test_modes`, `test_aoi_focus`, `test_validate`, `test_mapping`, `test_interferogram`, `test_ifg_iw`); the other ten take
+- Seven test files take 45 s or more each (`test_modes`, `test_aoi_focus`, `test_validate`, `test_mapping`, `test_interferogram`, `test_ifg_iw`, `test_atmosphere`); the other nine take
   under 30 s each. Several files can run at the same time in separate processes.
 - `test_level0_crosscheck.py` is skipped unless you add its group: `uv sync --extra fast --group crosscheck`.
 - There is no CI and no linter configured: running the tests before a pull request is up to you.
@@ -94,7 +94,7 @@ The README has the [full layout](README.md#layout). To find your way:
 - **Coordinates**: a point typed by the user is `lat,lon`; a box and everything inside the code is `lon, lat`.
 - **`SLC.meta` travels with the image** (`slc.py`): add what later steps need there, and keep older `.npz` files readable.
 - **Memory**: a Stripmap block is about 8000 x 25000 samples. Work in chunks and in single precision, as `stripmap/rda.py` does.
-- **Figures**: amplitude in grey dB, phase in the cyclic `twilight` map, titles that say what to look at. Names follow the step
+- **Figures**: amplitude in grey dB, phase in red-blue (asked by the owner), cyclic so that ±π makes no false border (`colors.py`), titles that say what to look at. Names follow the step
   (`l0_*`, `focus_*`, `map_*`, `ifg_*`, `compare_*`); `--no-plots` must keep working.
 
 ## What is proven, and what is not
@@ -107,8 +107,8 @@ The README has the [full layout](README.md#layout). To find your way:
 | IW, EW, WV | Tested on simulated echoes only; no real result has been checked. `compare` handles Stripmap only |
 | Image on the map | Tested on simulated images. **Not confirmed on a real product yet**: look at the "position check" line in the log and at `map_5_check.png` |
 | Interferograms | Tested on simulated pairs, one of them from raw data through our focusing: the tests accept 0.15 rad of mean error at most, 0.35 rad of spread. **No real pair yet** |
-| Interferograms, IW | Tested on simulated pairs: drawn over Briancon, and 3 short IW1 bursts from raw data through our focusing (0.02 rad of slow error at full coherence). **No real pair yet**. EW: same code, never tested |
-| Air, phase against altitude | Simulated air: the profile of refractive index comes back within its uncertainty. **No real pair yet**. A rising summit imitates it (`clear` is a rule of thumb) |
+| Interferograms, IW | Tested on simulated pairs: drawn over Briancon, and 3 short IW1 bursts from raw data through our focusing (0.02 rad of slow error at full coherence). One real pair ran on 2026-12-26 (Briancon, S1A 2023-07-20 / 08-01, VV IW1): coherence 0.48, seam corrected to 0.02 rad; not compared with another processor. EW: same code, never tested |
+| Air, phase against altitude | Simulated air: the profile of refractive index comes back within its uncertainty (random turbulences fitted the same way). The real Briancon pair gives a clear trend, 4.4 m of error on Bn subtracted; not confirmed by a weather model. A rising summit imitates it (`clear` is a rule of thumb) |
 | Instrument delay | From ESA's annotations for S1A, S1B, S1C; a guess for S1D |
 
 Known simplifications: no secondary range compression, no antenna pattern or radiometric calibration, one velocity

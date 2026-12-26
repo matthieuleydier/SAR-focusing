@@ -20,6 +20,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
+from .colors import PHASE_CMAP  # noqa: E402
 from .level0 import Level0File, Level0Product, RawEchoes, range_compress_with_replica, replica_chirp  # noqa: E402
 from .level0.bursts import select_bursts  # noqa: E402
 from .level0.constants import C_LIGHT, FC  # noqa: E402
@@ -618,7 +619,7 @@ def run_ifg_demo(ws, bn: float = 150.0, days: float = 12.0, plots: bool = True, 
     dn = (25.0 if mode == "IW" else 0.0) if dn is None else dn
     if dn:
         log.info(f"with an atmosphere: on the second day, N is {dn:+g} higher at sea level, less and less with height, plus 3 mm of turbulence")
-    ref, sec, terrain, _ = simulate_pair(bn, days, terrain=terrain, first=first, mode=mode, dn=dn, turbulence=0.003 if dn else 0.0)
+    ref, sec, terrain, _ = simulate_pair(bn, days, terrain=terrain, first=first, mode=mode, dn=dn, rough=0.003 if dn else 0.0)
     if first is None:
         ref.save(ref_path)
     path = sec.save(ws.outputs / sec.meta["product"] / f"slc_{key}.npz")
@@ -729,7 +730,7 @@ def plot_slc_file(slc: SLC, path, looks=None):
               xlabel="range pixel", ylabel="azimuth line")
     c0, c1 = slc.shape[0] // 2, slc.shape[1] // 2
     crop = slc.data[max(0, c0 - 150):c0 + 150, max(0, c1 - 150):c1 + 150]
-    im = ax[1].imshow(np.angle(crop), cmap="twilight", vmin=-np.pi, vmax=np.pi, interpolation="nearest")
+    im = ax[1].imshow(np.angle(crop), cmap=PHASE_CMAP, vmin=-np.pi, vmax=np.pi, interpolation="nearest")
     ax[1].set(title="phase of a 300 x 300 crop (full resolution)\nlooks random: speckle, see interferograms next")
     f.colorbar(im, ax=ax[1], shrink=0.6, label="rad")
     _save(f, path)

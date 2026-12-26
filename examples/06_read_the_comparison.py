@@ -19,6 +19,7 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
+from sarfocus.colors import PHASE_CMAP  # noqa: E402
 from sarfocus.slc import SLC  # noqa: E402
 from sarfocus.stripmap.viz import BLUE, ORANGE  # noqa: E402
 from sarfocus.validate import EsaSLC, match  # noqa: E402
@@ -44,7 +45,7 @@ for row, (name, slc) in zip(ax, cases):
     coh, best = match.global_coherence(c)
     p = match.measure_points(slc.data, esa, m, c, fdc)[0]
 
-    row[0].imshow(np.angle(np.exp(1j * (c.phase - match.phase_trend(c)["constant_rad"]))), cmap="twilight", vmin=-np.pi, vmax=np.pi,
+    row[0].imshow(np.angle(np.exp(1j * (c.phase - match.phase_trend(c)["constant_rad"]))), cmap=PHASE_CMAP, vmin=-np.pi, vmax=np.pi,
                   aspect="auto", interpolation="nearest")
     row[0].set(title="Phase difference" if name == "Right" else "", ylabel=name, xticks=[], yticks=[],
                xlabel=f"coherence {coh:.2f} (possible: {best:.2f})")

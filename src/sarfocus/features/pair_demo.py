@@ -43,6 +43,7 @@ from ..mapping_demo import DR, ISCHIA, PRF, TX_DELAY, island_terrain, pass_over
 from ..slc import SLC
 from ..stripmap.orbit import Orbit, pvt_to_meta
 from ..tops.steering import fm_rate, steering_doppler_rate
+from .atmosphere import turbulence
 from .strips import Strip
 
 LAM = C_LIGHT / FC
@@ -96,7 +97,7 @@ def second_pass(pvt: dict, t0: float, lon: float, lat: float, bn: float, bpar: f
 class Ground:
     """The reflectors, strip by strip, always the same for a given seed."""
 
-    def __init__(self, terrain, aoi, spacing_m, uplift, seed, dn=0.0, turbulence=0.0):
+    def __init__(self, terrain, aoi, spacing_m, uplift, seed, dn=0.0, rms=0.0):
         self.terrain, self.seed, self.uplift, self.spacing = terrain, seed, uplift, spacing_m
         w, s, e, n = aoi.bounds
         self.lon0, self.lat0 = aoi.centre
@@ -113,14 +114,10 @@ class Ground:
         h = terrain.smooth_at(x, y)
         k = np.unravel_index(np.argmax(h), h.shape)
         self.top = float(x[k]), float(y[k])
-        # turbulence: smooth, stronger at large scale (power of the spectrum ~ frequency^-8/3), on a grid of 100 m
+        # on a grid of 100 m
         self.dn, self.box = dn, (w - 0.02, s - 0.02)
         shape = (int((n - s + 0.04) * self.m_lat / 100) + 2, int((e - w + 0.04) * self.m_lon / 100) + 2)
-        big = [2 * v for v in shape]                       # twice too large: a Fourier transform makes the edges look alike
-        f = np.hypot(sfft.fftfreq(big[0])[:, None], sfft.fftfreq(big[1])[None])
-        f[0, 0] = np.inf
-        noise = sfft.ifft2(sfft.fft2(np.random.default_rng([seed, 11]).standard_normal(big)) * f ** (-4 / 3)).real[:shape[0], :shape[1]]
-        self.turbulence = turbulence * (noise - noise.mean()) / noise.std()
+        self.turbulence = rms * turbulence(shape, np.random.default_rng([seed, 11]))[0]
 
     def air(self, lon, lat, h):
         """Extra path in the air of the second day [m], one way, along the line of sight."""
@@ -243,9 +240,9 @@ def demo_name(mode: str = "SM", bn: float | None = None, days: float = 0) -> str
 
 def simulate_pair(bn: float = 150.0, days: float = 12.0, bpar: float = 40.0, uplift: float = 0.05, terrain: Terrain | None = None,
                   aoi=None, spacing_m: float | None = None, noise: float = 0.15, seed: int = 0, first: SLC | None = None, mode: str = "SM",
-                  dn: float = 0.0, turbulence: float = 0.0):
+                  dn: float = 0.0, rough: float = 0.0):
     """Returns (first image, second image, terrain, truth). `first`: the first image of an earlier call with the
-    same options, to not draw it again. dn: change of refractivity at sea level; turbulence [m rms]. truth: the Ground object, which knows the movement and the coherence."""
+    same options, to not draw it again. dn: change of refractivity at sea level; rough: turbulence [m rms]. truth: the Ground object, which knows the movement and the coherence."""
     if days == 0:
         raise ValueError("the two passes need at least a fraction of a day between them")
     if abs(bn) > 5000:
@@ -257,7 +254,7 @@ def simulate_pair(bn: float = 150.0, days: float = 12.0, bpar: float = 40.0, upl
     pvt, t_mid, _ = pass_over(lon0, lat0, INCIDENCE)
     gps = (FIRST_DAY - dt.datetime(1980, 1, 6)).total_seconds()
     pvt = dict(pvt, t=pvt["t"] - t_mid + gps)
-    ground = Ground(terrain, aoi, spacing_m or kind.spacing_m, uplift, seed, dn, turbulence)
+    ground = Ground(terrain, aoi, spacing_m or kind.spacing_m, uplift, seed, dn, rough)
     w, s, e, n = aoi.bounds
     c_lon, c_lat = np.array([w, e, e, w] * 2), np.array([s, s, n, n] * 2)
     level = ground.sea + (0.0 if mode == "SM" else float(terrain.height.mean()))

@@ -24,8 +24,10 @@ The steps:
     1. search      the phase is wrapped, no line can be fitted directly. We try many slopes, and all the tilted planes for each
                    (a Fourier transform), and keep the flattest image                              -> `_search`
     2. refine      now what is left is under half a turn: ordinary least squares, noise and outliers count less
-    3. uncertainty the errors of neighbouring pixels are not independent (turbulence is smooth), so the usual formula would be
-                   absurdly optimistic. We leave out one block of the image at a time and look how the answer moves (jackknife)
+    3. uncertainty the errors of neighbouring pixels are not independent: turbulence is smooth, and by chance a wide patch of it can
+                   lie over a massif and look like a trend. We draw random turbulences as strong as what is left in the image
+                   (`turbulence`), and fit each of them the same way: how much altitude trend do they pretend to have?
+                   Leaving out one block of the image at a time (jackknife) is a second estimate; the larger one is kept
     4. profile     the same with a broken line                                                     -> `edges`, `layer_dn`
 
 What it cannot do, with one pair:
@@ -57,6 +59,7 @@ MIN_COHERENCE = 0.3
 MAX_DN = 80.0                   # largest change of N that is searched
 MAX_TILT = 6                    # largest tilt, in turns over the image
 MIN_EXPLAINED = 0.25            # under this share of the phase explained by the altitude, don't trust the trend (our choice)
+NOISE_RMS = 1.7                 # [rad] pure noise leaves pi / sqrt(3) = 1.81, whatever the line
 BLOCKS = 5                      # the image is cut in 5 x 5 for the uncertainty
 VAPOUR_N_PER_HPA = 3.73e5 / 285.0**2          # change of N for 1 hPa of water vapour, at 12 deg C
 
@@ -80,7 +83,7 @@ def look_angle_slopes(range_m: float, incidence_deg: float, earth_m: float = 6_3
 class HeightTrend:
     """phase = offset + slope x (height above the sea) + tilt. All the dN are second date - first date."""
     slope: float                  # [rad / m]
-    slope_error: float            # one sigma, from the jackknife
+    slope_error: float            # one sigma, see step 3
     offset: float                 # [rad]
     tilt: tuple[float, float]     # [rad] from top to bottom and from left to right, on top of `Interferogram.ramp`
     dn: float                     # change of N, average over the relief
@@ -105,7 +108,7 @@ class HeightTrend:
     def clear(self) -> bool:
         """Is it the air? Larger than its uncertainty, and seen all over the relief: a summit that rises on its own gives a slope
         too, sometimes a precise one, but the altitude then explains little of the image."""
-        return abs(self.slope) > 2 * self.slope_error and self.explained > MIN_EXPLAINED
+        return abs(self.slope) > 2 * self.slope_error and self.explained > MIN_EXPLAINED and self.after < NOISE_RMS
 
     def phase(self, height, tilt: bool = True) -> np.ndarray:
         """The model for an image of heights above the sea."""
@@ -177,6 +180,39 @@ def _solve(A, phase, weight, block):
     return full, without
 
 
+def turbulence(shape, rng) -> np.ndarray:
+    """Two random turbulences (2, ny, nx), rms 1: smooth, stronger at large scale, power of the spectrum ~ frequency^-8/3."""
+    big = [sfft.next_fast_len(2 * v) for v in shape]           # twice too large: a Fourier transform makes the edges look alike
+    f = np.hypot(sfft.fftfreq(big[0])[:, None], sfft.fftfreq(big[1])[None])
+    f[0, 0] = np.inf
+    noise = (rng.standard_normal(big) + 1j * rng.standard_normal(big)) * f ** (-4 / 3)
+    t = sfft.fft2(noise.astype(np.complex64), workers=-1)[:shape[0], :shape[1]]
+    t = np.stack([t.real, t.imag])
+    t -= t.mean(axis=(1, 2), keepdims=True)
+    return t / t.std(axis=(1, 2), keepdims=True)
+
+
+def _pretended(designs, weight, on, rms: float, draws: int = 30) -> list[np.ndarray]:
+    """Step 3: each design (matrix of a fit) applied to random turbulences, which leave the same rms as the image: their solutions.
+    One cell in a few is enough, because turbulence is smooth."""
+    step = max(1, max(on.shape) // 150)
+    few = np.zeros(on.shape, bool)
+    few[::step, ::step] = True
+    kept, coarse = few[on], on[::step, ::step]
+    designs, weight = [A[kept] for A in designs], weight[kept]
+    rng = np.random.default_rng(0)
+    solvers = [np.linalg.pinv((A * weight[:, None]).T @ A) @ (A * weight[:, None]).T for A in designs]
+    out = [[] for _ in designs]
+    for _ in range(draws):
+        for t in turbulence(coarse.shape, rng):
+            v = t[coarse]
+            first = solvers[0] @ v
+            scale = rms / np.sqrt(np.average((v - designs[0] @ first) ** 2, weights=weight))
+            for o, P in zip(out, solvers):
+                o.append(scale * (P @ v))
+    return [np.array(o) for o in out]
+
+
 def _jackknife(values) -> np.ndarray:
     n = len(values)
     return np.sqrt((n - 1) / n * np.sum((values - values.mean(axis=0)) ** 2, axis=0))
@@ -213,7 +249,7 @@ def fit_height_trend(ifg, layers: int = 6, say=log.info) -> HeightTrend | None:
             break
     left = np.angle(u[on] * np.exp(-1j * A @ p))
     weight = np.abs(u[on])
-    slope, error = float(p[1]), float(_jackknife(without)[1])
+    slope = float(p[1])
     # without the altitude, a plane alone explains a part of the relief: compare with the best plane
     whole = left + A @ p
     plane = A[:, [0, 2, 3]]
@@ -229,23 +265,32 @@ def fit_height_trend(ifg, layers: int = 6, say=log.info) -> HeightTrend | None:
     hats[np.arange(k.size), k], hats[np.arange(k.size), k + 1] = 1 - (at - k), at - k
     # the few heights outside of the layers would bend the first and the last one
     inside = np.where((h[on] >= low) & (h[on] <= high), weight / (1 + left**2), 0)
-    c, c_without = _solve(np.column_stack([hats, A[:, 2:]]), left, inside, block)
+    broken = np.column_stack([hats, A[:, 2:]])
+    c, c_without = _solve(broken, left, inside, block)
     thick = edges[1] - edges[0]
     profile = slope + np.diff(c[:count + 1]) / thick
-    profile_error = _jackknife(np.diff(c_without[:, :count + 1], axis=1) / thick)
+
+    # ---- 3. uncertainty, with the part of the tilt that is subtracted as orbit error
+    per_h, per_r = look_angle_slopes(ifg.baseline["range_m"], inc)
+    across = float(p[3] + 2 * np.pi * ifg.meta["ramp_turns"][1])          # what was removed before counts too
+    believe = abs(across) > np.pi
+    share = per_h / (per_r * ifg.meta["range_span_m"])                    # slope with height that goes with 1 rad of tilt, if from Bn
+    fake, fake_broken = _pretended([A, broken], weight, on, rms(left))
+    sub = share if believe else 0.0
+    error = max(float(np.std(fake[:, 1])), float(_jackknife(without)[1]))
+    dn_error = max(float(np.std(fake[:, 1] - sub * fake[:, 3])), float(_jackknife(without[:, 1] - sub * without[:, 3])))
+    profile_error = np.maximum(_jackknife(np.diff(c_without[:, :count + 1], axis=1) / thick - sub * c_without[:, -1:]),
+                               np.std(np.diff(fake_broken[:, :count + 1], axis=1) / thick - sub * fake_broken[:, -1:], axis=0))
     for q in range(count):                                              # seen in one or two places only: the jackknife is blind
         if len(np.unique(block[(k == q) & (inside > 0)])) < 4:
             profile[q] = profile_error[q] = np.nan
 
     # ---- the orbit
-    per_h, per_r = look_angle_slopes(ifg.baseline["range_m"], inc)
-    across = float(p[3] + 2 * np.pi * ifg.meta["ramp_turns"][1])          # what was removed before counts too
     orbit_bn = -across * lam / (4 * np.pi) / (per_r * ifg.meta["range_span_m"])
-    orbit_slope = -4 * np.pi / lam * orbit_bn * per_h
-    believe = abs(across) > np.pi
+    orbit_slope = share * across
     minus = orbit_slope if believe else 0.0
     curve = slope * (edges - middle) + c[:count + 1] + p[0]
-    out = HeightTrend(slope, error, float(p[0] - slope * middle), (float(p[2]), float(p[3])), (slope - minus) / per_unit, error / abs(per_unit),
+    out = HeightTrend(slope, error, float(p[0] - slope * middle), (float(p[2]), float(p[3])), (slope - minus) / per_unit, dn_error / abs(per_unit),
                       orbit_slope / per_unit, orbit_bn, believe, rms(whole - plane @ alone), rms(left), edges, (profile - minus) / per_unit,
                       profile_error / abs(per_unit), curve, ifg.meta.get("demo_air"))
     mm = 1000 * lam / (4 * np.pi)
@@ -253,8 +298,8 @@ def fit_height_trend(ifg, layers: int = 6, say=log.info) -> HeightTrend | None:
         f"index changed by dN = {out.dn:+.1f} +- {out.dn_error:.1f} (millionths) between the two dates")
     say(f"air: phase around a plane {out.before:.2f} rad rms ({out.before * mm:.1f} mm), {out.after:.2f} rad ({out.after * mm:.1f} mm) once the altitude is removed too: "
         f"the altitude explains {100 * out.explained:.0f} % of it")
-    say(f"air: the tilt across the image is worth {orbit_bn:+.1f} m of error on Bn, that is {out.orbit_dn:+.1f} on dN: "
-        + ("taken from the orbits, and subtracted from dN" if believe else "small, not subtracted, count it as an uncertainty"))
+    say(f"air: the tilt across the image is worth {orbit_bn:+.1f} m of error on Bn, that is {out.orbit_dn:+.1f} on dN (tilt: {across / (2 * np.pi):+.1f} turn = {abs(across) * lam / (4 * np.pi) * 100:.1f} cm of path): "
+        + ("too much for the air, taken from the orbits and subtracted from dN" if believe else "small, not subtracted, count it as an uncertainty"))
     if not out.clear:
         log.warning("  air: this trend is not reliable (within its uncertainty, or it explains too little: noise, turbulence, a summit that moves?). "
                     "Prefer the image without this correction, and don't read dN as weather")

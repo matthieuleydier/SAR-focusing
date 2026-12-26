@@ -1,13 +1,14 @@
 """Plots for the Level-0 decoding step: look inside a packet, follow the headers
 along the acquisition, see the FDBAQ choices, the raw echoes and their spectra.
 
-Same conventions as sarfocus.viz: amplitude in grey dB, phase in 'twilight'.
+Same conventions as sarfocus.viz: amplitude in grey dB, phase in cyclic red-blue (colors.py).
 """
 
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.colors import BoundaryNorm, ListedColormap
 
+from ..colors import PHASE_CMAP
 from .constants import BAQ_MODES, FDBAQ_BLOCK, HEADER_BYTES, SIGNAL_TYPES
 from .packets import missing_packets
 
@@ -233,7 +234,7 @@ def plot_raw(raw, max_px=1200, zoom=256):
     im = ax[1].imshow(_db(chip, -30), cmap="gray", aspect="auto", interpolation="nearest")
     fig.colorbar(im, ax=ax[1], label="dB")
     ax[1].set(title=f"Zoom {zoom}x{zoom} samples at full resolution", xlabel="range sample", ylabel="echo")
-    im = ax[2].imshow(np.angle(chip), cmap="twilight", vmin=-np.pi, vmax=np.pi, aspect="auto",
+    im = ax[2].imshow(np.angle(chip), cmap=PHASE_CMAP, vmin=-np.pi, vmax=np.pi, aspect="auto",
                       interpolation="nearest")
     fig.colorbar(im, ax=ax[2], label="rad")
     ax[2].set(title="Phase of the zoom\n(one point target: its 2-D chirp; a real scene: random-looking)",

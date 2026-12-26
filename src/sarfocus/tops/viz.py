@@ -6,6 +6,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.patches import Polygon
 
+from ..colors import PHASE_CMAP
 from ..stripmap.viz import BLUE, GREY, ORANGE, db, show_power
 from . import focus
 
@@ -277,7 +278,7 @@ def plot_target(st, g, cols, lines, taper):
     t = (lines[zi] * g.line_step)[:, None]
     kt = g.ks / alpha
     still = z * np.exp(-1j * np.pi * kt * (t - t0) ** 2 - 2j * np.pi * fc * (t - t0))
-    ax[3].imshow(np.angle(still), cmap="twilight", vmin=-np.pi, vmax=np.pi, extent=zext, aspect="auto",
+    ax[3].imshow(np.angle(still), cmap=PHASE_CMAP, vmin=-np.pi, vmax=np.pi, extent=zext, aspect="auto",
                  interpolation="nearest")
     ax[3].set_title("Focused: phase, after removing the\nTOPS ramp (slope kt)")
     # azimuth cut, interpolated 16 times

@@ -254,6 +254,7 @@ uv run sarfocus ifg 0 --open                  # pair number 0 of that list (or t
 
 The phase of one image looks like noise. Two images of the same place, taken from almost the same point of the sky, have
 the *same* noise: subtract the phases, and a difference of distances is left. One colour cycle ("fringe") = half a wavelength = 2.8 cm.
+Phases are drawn in red and blue: white = 0, red = longer path, blue = shorter. Half a turn on either side is the same angle, so both ends meet in the same dark colour.
 
 ![One phase is noise, the difference of two is not](docs/img/12_ifg_why.png)
 
@@ -290,7 +291,7 @@ at a time go on the map (*show on the map*), transparent where the coherence is 
 To make one with **real images**: search SM or IW over your area, tick two dates *of the same row* of the timeline (same relative orbit), download both,
 and focus both on the *same area*. The files go to `outputs/interferograms/<pair>/`; `index.html` is the viewer, and works on its own.
 
-- **Not tried on a real pair yet**, SM or IW. The demos draw their images directly; two tests also send two passes through raw data and our own
+- One real IW pair went through (Briançon, coherence 0.48), not compared with another processor; no real SM pair yet. The demos draw their images directly; two tests also send two passes through raw data and our own
   focusing (Stripmap, and three IW1 bursts).
 - In the demo, the relief is real, but the orbits, the fields and the 5 cm of uplift are invented. The air too, over Briançon (`--dn`
   changes it); over Ischia there is none. In a real interferogram, the atmosphere adds slow variations of phase, often as large as a small movement:
@@ -336,7 +337,10 @@ only difference is the slice of air in between, so **the slope of the phase at a
   finds ΔN ≈ +11. But it explains only a small share of the phase: under 25 %, the log and the figures say *not reliable*.
 - 1 m of error on Bn makes a false ΔN of ~1.7. It would also tilt the image from near to far range: this tilt is measured, and its ΔN is
   given, and subtracted when the tilt is more than half a fringe.
-- Tested on simulated air only, **no real pair yet**. The uncertainty comes from leaving out 1/25 of the image at a time.
+- **The uncertainty** is what turbulence can pretend: random turbulences as strong as what is left in the image are fitted the same way. In images as
+  noisy as a real summer pair (coherence 0.4, 1.5 rad of turbulence, 4.4 m of error on Bn), the true ΔN is found within ~±3.
+- Checked on simulated air. A first real pair (Briançon, July 2023, 12 days, Bn = 13 m) gives a clear trend, but nothing independent has confirmed it yet: a
+  weather model would.
 
 In the viewer, this is step 5, *Altitude trend removed*. The result goes in `ifg.json` too (`atmosphere`). The code: `features/atmosphere.py`, `features/atmosphere_viz.py`.
 

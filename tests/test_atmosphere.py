@@ -129,3 +129,24 @@ def test_a_summit_that_rises_is_not_weather():
     bump = 6.0 * np.exp(-((y - i) ** 2 + (x - j) ** 2) / (2 * 35.0**2))
     t = at.fit_height_trend(ifg_of(-bump, h))
     assert not t.clear and t.explained < at.MIN_EXPLAINED
+
+
+def test_the_uncertainty_is_honest():
+    """The same air under twelve different turbulences, and an error of 4 m on Bn: is the true dN where we say it is?"""
+    h = valleys()
+    per_h, per_r = at.look_angle_slopes(850e3, 35.0)
+    r = np.linspace(-3500, 3500, h.shape[1])[None]
+    pulls = []
+    for k in range(6):
+        for rough in at.turbulence(h.shape, np.random.default_rng(100 + k)):
+            t = at.fit_height_trend(ifg_of(-K * 4.0 * (per_h * h + per_r * r) + at.phase_per_metre(16.0, LAM, 35) * h + rough, h, seed=k), say=lambda _: None)
+            pulls.append((t.dn - 16) / t.dn_error)
+    assert np.abs(pulls).max() < 3.5 and 0.4 < np.sqrt(np.mean(np.square(pulls))) < 1.6
+
+
+def test_both_ends_of_the_phase_colours_meet():
+    from matplotlib import colormaps
+    from sarfocus.colors import PHASE_CMAP
+    c = colormaps[PHASE_CMAP]
+    assert np.allclose(c(0.0), c(1.0), atol=0.02)
+    assert c(0.25)[2] > c(0.25)[0] + 0.3 and c(0.75)[0] > c(0.75)[2] + 0.3          # blue under 0, red above

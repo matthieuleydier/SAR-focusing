@@ -3,6 +3,7 @@
 import numpy as np
 import matplotlib.pyplot as plt
 
+from .colors import PHASE_CMAP
 from .params import RadarParams
 from .slc import intensity_db
 
@@ -35,7 +36,7 @@ def show_amplitude(ax, data, p: RadarParams, title="", doppler=False, dyn_db=50)
 def show_phase(ax, data, p: RadarParams, title="", doppler=False):
     img = np.fft.fftshift(data, axes=0) if doppler else data
     ext, ylabel = _extent(p, doppler)
-    im = ax.imshow(np.angle(img), cmap="twilight", vmin=-np.pi, vmax=np.pi, aspect="auto", extent=ext)
+    im = ax.imshow(np.angle(img), cmap=PHASE_CMAP, vmin=-np.pi, vmax=np.pi, aspect="auto", extent=ext)
     ax.set(title=title, xlabel="slant range [km]", ylabel=ylabel)
     return im
 
