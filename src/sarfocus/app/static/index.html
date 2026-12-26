@@ -538,8 +538,9 @@ function showFigures(r) {
   $('viewer').querySelectorAll('button').forEach(b => b.onclick = () => {
     $('viewer').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
     $('viewer').querySelector('iframe').src = $('v-open').href = b.dataset.f; });
-  $('gallery').innerHTML = r.figures.map(f => `<a href="${f}" target="_blank" title="${f.split('/').pop()}">` +
-    `<img src="${f}" loading="lazy">${(r.captions || {})[f] || f.split('/').pop()}</a>`).join('');
+  const file = (f) => f.split('/').pop().split('?')[0];          // without its version, ?v=...
+  $('gallery').innerHTML = r.figures.map(f => `<a href="${f}" target="_blank" title="${file(f)}">` +
+    `<img src="${f}" loading="lazy">${(r.captions || {})[f] || file(f)}</a>`).join('');
 }
 
 async function loadFigures(name) { showFigures(await api('/api/figures?product=' + encodeURIComponent(name))); }

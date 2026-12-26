@@ -1,6 +1,7 @@
 """`sarfocus app`: the local web server, with the Copernicus catalogue faked."""
 
 import json
+import os
 import threading
 import urllib.error
 import urllib.request
@@ -210,3 +211,21 @@ def test_workspace_safe_for(tmp_path):
     assert ws.safe_for(name).name.endswith("_9F3C.SAFE")
     (ws.data / name).mkdir()
     assert ws.safe_for(name).name == name                                             # exact match first
+
+
+def test_a_figure_drawn_again_gets_a_new_address(server, tmp_path):
+    """Same file name after a second focusing: with the same address, the page kept the old picture."""
+    base, _ = server
+    fig = tmp_path / "outputs" / "P" / "figures" / "focus_7_slc_hh.png"
+    fig.parent.mkdir(parents=True)
+    seen = []
+    for k, content in enumerate((b"first area", b"second area")):
+        fig.write_bytes(content)
+        os.utime(fig, (1000 + k, 1000 + k))
+        r = json.loads(call(base + "/api/figures?product=P")[1])
+        (url,) = r["figures"]
+        assert call(base + url) == (200, content)
+        assert r["captions"][url] == "The focused image, amplitude and phase"
+        seen.append(url)
+    assert seen[0] != seen[1]
+    assert json.loads(call(base + "/api/figures?product=P")[1])["figures"] == [seen[1]]      # unchanged file: same address
