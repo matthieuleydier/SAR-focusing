@@ -1,14 +1,15 @@
-"""What to do with focused SLCs (next steps of the project, not written yet).
+"""What to do with focused SLCs.
 
 Every feature takes `sarfocus.slc.SLC` objects, which carry the complex image
-*and* its metadata (wavelength, pixel spacing, incidence, orbit, footprint), and
-returns arrays or new SLC objects. Planned modules:
+*and* its metadata (wavelength, pixel spacing, incidence, orbit, footprint).
 
-    amplitude.py      calibrated backscatter (sigma0), speckle filters (Lee, boxcar), dual-pol composites
-    interferogram.py  co-registration of two SLCs of the same relative orbit, s1 * conj(s2),
-                      flat-earth removal, coherence |<s1 s2*>| / sqrt(<|s1|^2><|s2|^2>)
-    segmentation.py   classes from amplitude / coherence / polarimetric features
+    baseline.py               Bn, Bt, height of ambiguity of two images, from their orbits
+    pairs.py                  which focused images can interfere?
+    interferogram.py          coregistration, s1 * conj(s2), flat earth, relief, coherence, filter
+    interferogram_viz.py      one figure per step
+    interferogram_export.py   the files and the viewer
+    pair_demo.py              two simulated passes, with a known answer
 
-Pair finding for interferograms comes for free from the catalogue search:
-same relative orbit and orbit direction, 12 or 6 days apart (`sarfocus search ... --relorbit N`).
+Planned: amplitude.py (calibrated backscatter, speckle filters, dual-pol composites), segmentation.py (classes from
+amplitude, coherence, polarisation).
 """

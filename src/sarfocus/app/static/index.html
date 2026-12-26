@@ -27,7 +27,7 @@
   .row { display: flex; gap: 6px; align-items: end; } .row > * { flex: 1; }
   button { padding: 6px 10px; border: 1px solid #999; border-radius: 5px; background: #fff; cursor: pointer; }
   button:hover:not(:disabled) { background: #eee; } button:disabled { opacity: .5; cursor: default; }
-  button.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+  button.on, button.on:hover:not(:disabled) { background: var(--ink); color: #fff; border-color: var(--ink); }
   button.primary { background: var(--asc); color: #fff; border-color: var(--asc); font-weight: 600; width: 100%;
                    padding: 9px; margin-top: 12px; }
   .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; } .chips button { padding: 2px 8px; font-size: 12px; }
@@ -78,12 +78,27 @@
   #overlays label { font-weight: 400; margin: 2px 0; } #overlays input[type=range] { width: 100%; }
   #overlays .date { font-weight: 600; margin-top: 6px; display: flex; gap: 6px; } #overlays .date button { padding: 0 6px; margin-left: auto; }
   #map.has-radar .leaflet-aoi-pane path { fill-opacity: 0; }
+  .tabs { display: flex; gap: 4px; margin: 8px 0; } .tabs button { flex: 1; }
+  #ifg { grid-column: 1 / 4; grid-row: 1; z-index: 1500; background: #fff; display: none; grid-template-columns: 300px 1fr; min-width: 0; }
+  body.ifg #ifg { display: grid; } body.ifg #controls, body.ifg #map, body.ifg #results { visibility: hidden; }
+  #controls { grid-column: 1; grid-row: 1; } #map { grid-column: 2; grid-row: 1; } #results { grid-column: 3; grid-row: 1; }
+  #ifg-side { overflow: auto; padding: 12px 14px; background: var(--bg); border-right: 1px solid var(--line); }
+  #ifg-main { overflow: auto; min-width: 0; } #ifg-main iframe { width: 100%; height: calc(100vh - 56px); border: 0; display: block; }
+  #ifg-empty { padding: 40px; max-width: 620px; } #ifg-empty li { margin: 6px 0; }
+  #net { width: 100%; background: #fff; border: 1px solid var(--line); border-radius: 5px; touch-action: manipulation; }
+  #pair { margin-top: 8px; padding: 8px; background: #fff; border: 1px solid var(--line); border-radius: 6px; }
+  #pair .big { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .made { padding: 7px 8px; background: #fff; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 6px; cursor: pointer; }
+  .made:hover { background: #fff7d6; } .made.on { background: #ffe9a8; } .made button { padding: 1px 7px; font-size: 11px; margin-top: 3px; }
+  #ifg-figs { padding: 10px 14px 20px; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
+  #ifg-figs a { font-size: 12px; color: var(--muted); text-decoration: none; border: 1px solid var(--line); border-radius: 4px; padding: 5px; } #ifg-figs img { width: 100%; display: block; }
   .key { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin: 0 2px 0 6px; }
 </style>
 </head>
 <body>
 <div id="controls">
   <h1>sarfocus</h1>
+  <div class="tabs"><button class="on">Map</button><button id="tab-ifg">Interferograms</button></div>
   <div class="hint">Pick an area and a time window, see what Sentinel-1 acquired there, then download and focus one.</div>
 
   <h2><span class="step">1</span>Where</h2>
@@ -165,6 +180,7 @@
     <span id="bulk-n" class="hint grow">Tick several rows to download or focus them together.</span>
     <button id="bulk-dl" disabled>↓ Download selected</button>
     <button id="bulk-focus" disabled>▶ Focus selected</button>
+    <button id="bulk-ifg" disabled>≋ Interferogram</button>
   </div>
   <div style="max-height:34vh; overflow:auto; margin-top:2px">
     <table>
@@ -205,6 +221,46 @@
     </div>
     <div id="viewer"></div>
     <div id="gallery"></div>
+  </div>
+</div>
+
+<div id="ifg">
+  <div id="ifg-side">
+    <h1>sarfocus</h1>
+    <div class="tabs"><button id="tab-map">Map</button><button class="on">Interferograms</button></div>
+    <h2>Choose a pair</h2>
+    <select id="net-group" style="display:none"></select>
+    <svg id="net" height="190"></svg>
+    <div class="hint" id="net-hint"></div>
+    <div id="pair" style="display:none"></div>
+    <div id="ijob" style="display:none">
+      <div class="hint" id="ijob-msg"></div>
+      <div class="bar" id="ijob-bar"><div></div></div>
+      <pre id="ilog"></pre>
+    </div>
+    <h2>Already made</h2>
+    <div id="made"></div>
+    <h2>Try it without any product</h2>
+    <div class="hint">Two passes over Ischia, simulated from its relief. The summit rises by 5 cm in between (invented): find it. Then change Bn and Bt.</div>
+    <div class="row">
+      <div><label>Bn (m)</label><input id="d-bn" type="number" value="150" step="50"></div>
+      <div><label>Bt (days)</label><input id="d-days" type="number" value="12" min="1" step="1"></div>
+      <button id="d-go">▶ Simulate</button>
+    </div>
+  </div>
+  <div id="ifg-main">
+    <div id="ifg-empty">
+      <h1>Two images, one measurement</h1>
+      <p>The phase of one image looks like noise. The <b>difference</b> between the phases of two images of the same place, taken from almost the same point of the sky, draws the relief and the movements of the ground.</p>
+      <p>To make one with real images:</p>
+      <ol><li>on the map, search Stripmap (SM) acquisitions of your area;</li>
+      <li>tick two dates <b>of the same row</b> of the timeline (same relative orbit and same pass);</li>
+      <li>download both, then focus both with <b>only my area</b>, the same area;</li>
+      <li>come back here: the two dates are on the chart, with their Bn and Bt.</li></ol>
+      <p>Or press <b>Simulate</b> on the left: no download, less than two minutes.</p>
+    </div>
+    <iframe id="ifg-view" title="interferogram" style="display:none"></iframe>
+    <div id="ifg-figs"></div>
   </div>
 </div>
 
@@ -294,12 +350,16 @@ function showOverlay(m, fit = true) {
   overlays.set(m.product, { layers, bounds, version: m.version, pixel: m.pixel_m, title: m.date.replace('T', ' ') || m.product });
   drawOverlays(); if (fit) map.fitBounds(bounds);
 }
+let fringes = null;                                      // one interferogram at a time on the map: {name, title, layer, bounds}
+function dropFringes() { if (fringes) map.removeLayer(fringes.layer); fringes = null; drawOverlays(); }
 function drawOverlays() {
-  $('map').classList.toggle('has-radar', overlays.size > 0);           // no red tint over the image
-  const d = $('overlays'); d.innerHTML = ''; d.style.display = overlays.size ? '' : 'none'; if (!overlays.size) return;
+  const some = overlays.size > 0 || fringes;
+  $('map').classList.toggle('has-radar', !!some);           // no red tint over the image
+  const d = $('overlays'); d.innerHTML = ''; d.style.display = some ? '' : 'none'; if (!some) return;
   d.innerHTML = '<b>Radar images</b> <label>opacity <input type="range" min="0" max="100"></label>';
   const slide = d.querySelector('input'), fade = () => { overlayOpacity = +slide.value;
-    overlays.forEach(o => o.layers.forEach(l => l.tiles.setOpacity(overlayOpacity / 100))); };
+    overlays.forEach(o => o.layers.forEach(l => l.tiles.setOpacity(overlayOpacity / 100)));
+    if (fringes) fringes.layer.setOpacity(overlayOpacity / 100); };
   slide.value = overlayOpacity; slide.oninput = fade;
   overlays.forEach((o, product) => {
     const h = document.createElement('div'); h.className = 'date'; h.title = `${product}\n${o.pixel} m per pixel at the deepest zoom`;
@@ -319,6 +379,11 @@ function drawOverlays() {
       apply(); d.append(lab);
     });
   });
+  if (fringes) {
+    const h = document.createElement('div'), name = document.createElement('span'), x = document.createElement('button'); h.className = 'date';
+    name.textContent = `Fringes ${fringes.title}`; x.textContent = '×'; x.title = 'remove from the map'; x.onclick = () => { dropFringes(); drawMade(); };
+    h.append(name, x); d.append(h); d.insertAdjacentHTML('beforeend', '<div class="hint">one colour cycle = 2.8 cm towards the satellite; nothing where the coherence is low</div>');
+  }
   fade();
 }
 
@@ -354,7 +419,7 @@ $('clear-aoi').onclick = () => { setAOI(null); setDrawMode(null); };
 
 async function newSearch() {
   setAOI(null); setDrawMode(null); $('place').value = ''; $('place-hits').innerHTML = '';
-  [...overlays.keys()].forEach(dropOverlay); showResults([]); $('rows').innerHTML = '<tr><td colspan="10" class="hint">Search to see results.</td></tr>';
+  [...overlays.keys()].forEach(dropOverlay); dropFringes(); showResults([]); $('rows').innerHTML = '<tr><td colspan="10" class="hint">Search to see results.</td></tr>';
   $('job').style.display = 'none'; $('gallery').innerHTML = ''; status('');
   map.setView([45, 5], 4);
   try { await api('/api/reset', {}); } catch (e) { status(e.message, 'err'); }
@@ -573,16 +638,16 @@ async function ensureLogin() {
   });
 }
 
-async function follow(job, onDone) {
-  $('job').style.display = '';
+async function follow(job, onDone, at = ['job', 'log']) {     // at: where to show it, [box, log]
+  $(at[0]).style.display = '';
   const tick = async () => {
     let j; try { j = await api('/api/jobs/' + job.id); } catch (e) {
-      $('job-msg').textContent = e.message; if (e.offline) setTimeout(tick, 3000); return; }
-    $('job-msg').innerHTML = `<b>${j.kind}</b> ${j.state === 'error' ? '<span class="err">' + j.message + '</span>' : j.message}` +
+      $(at[0] + '-msg').textContent = e.message; if (e.offline) setTimeout(tick, 3000); return; }
+    $(at[0] + '-msg').innerHTML = `<b>${at[0] === 'job' ? j.kind : j.label}</b> ${j.state === 'error' ? '<span class="err">' + j.message + '</span>' : j.message}` +
       ` <span class="hint">(${j.elapsed} s)</span>`;
-    const bar = $('job-bar'); bar.classList.toggle('indet', j.state === 'running' && j.progress == null);
+    const bar = $(at[0] + '-bar'); bar.classList.toggle('indet', j.state === 'running' && j.progress == null);
     bar.firstElementChild.style.width = (100 * (j.progress ?? (j.state === 'done' ? 1 : 0))) + '%';
-    $('log').textContent = j.log.join('\n'); $('log').scrollTop = 1e9;
+    $(at[1]).textContent = j.log.join('\n'); $(at[1]).scrollTop = 1e9;
     if (j.state === 'running') setTimeout(tick, 1000); else onDone(j);
   };
   tick();
@@ -636,6 +701,7 @@ function updateBulk() {
   $('bulk-dl').disabled = !toGet.length || state.busy.download;
   $('bulk-focus').disabled = !toFocus.length || state.busy.focus;
   $('bulk-focus').title = idx.length && !toFocus.length ? 'download them first' : '';
+  const why = pairProblem(ps); $('bulk-ifg').disabled = !!why; $('bulk-ifg').title = why || 'the interferogram of these two images';
   $('check-all').checked = idx.length > 0 && idx.length === state.products.length;
 }
 function bulkCard(title) {
@@ -679,6 +745,113 @@ async function refreshFlags() {
 function refreshRow(i) {
   const p = state.products[i], td = document.querySelectorAll('#rows tr')[i]?.lastElementChild;
   if (td) td.innerHTML = p.slcs.length ? '<span class="tag ok">focused</span>' : (p.downloaded ? '<span class="tag dl">here</span>' : '');
+}
+
+// ------------------------------------------------------------------ interferograms: their own screen, the map stays simple
+const ifg = { groups: [], made: [], group: 0, pick: [], shown: null, wanted: null };
+const signed = (v, d = 0) => (v < 0 ? '−' : '+') + Math.abs(v).toFixed(d);
+const outName = (p) => p.safe ? p.safe.split(/[\\/]/).pop().replace(/\.SAFE$/, '') : null;
+
+// can the ticked rows make an interferogram? '' = yes
+function pairProblem(ps) {
+  if (ps.length !== 2) return 'tick two dates of the same row of the timeline';
+  if (ps.some(p => p.mode !== 'SM')) return 'Stripmap (SM) only for now';
+  if (ps[0].relative_orbit !== ps[1].relative_orbit || ps[0].orbit_direction !== ps[1].orbit_direction) return 'not the same relative orbit: the satellite must come back to the same place';
+  return ps.every(p => p.slcs.length) ? '' : 'download and focus both first, on the same area';
+}
+$('bulk-ifg').onclick = () => { ifg.wanted = checkedList().map(i => outName(state.products[i])); showTab(true); };
+
+function showTab(on) {
+  document.body.classList.toggle('ifg', on);
+  if (on) loadPairs(); else map.invalidateSize();
+}
+$('tab-map').onclick = () => showTab(false); $('tab-ifg').onclick = () => showTab(true);
+
+async function loadPairs() {
+  try { const r = await api('/api/pairs'); ifg.groups = r.groups; ifg.made = r.made; } catch (e) { return toast(e.message); }
+  if (ifg.wanted) {
+    const g = ifg.groups.findIndex(q => ifg.wanted.every(n => q.images.some(im => im.product === n)));
+    if (g >= 0) { ifg.group = g; ifg.pick = ifg.wanted; } ifg.wanted = null;
+  }
+  if (ifg.group >= ifg.groups.length) { ifg.group = 0; ifg.pick = []; }
+  const g = ifg.groups[ifg.group];
+  if (g && ifg.pick.length < 2 && g.pairs.length === 1) ifg.pick = [g.pairs[0].a, g.pairs[0].b];
+  $('net-group').style.display = ifg.groups.length > 1 ? '' : 'none';
+  $('net-group').innerHTML = ''; ifg.groups.forEach((q, i) => $('net-group').add(new Option(`${q.name} (${q.images.length} images)`, i, false, i === ifg.group)));
+  drawNet(); drawMade();
+  if (!ifg.shown && ifg.made.length) showIfg(ifg.made[0].name);
+}
+$('net-group').onchange = (e) => { ifg.group = +e.target.value; ifg.pick = []; drawNet(); };
+
+// One dot per image: its date from left to right, its Bn from bottom to top. Click two dots = a pair.
+function drawNet() {
+  const svg = $('net'), g = ifg.groups[ifg.group], W = svg.clientWidth || 270, H = 190, ns = 'http://www.w3.org/2000/svg';
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.innerHTML = '';
+  svg.style.display = g ? '' : 'none';
+  $('net-hint').textContent = !g ? 'No focused Stripmap image yet.' : g.images.length < 2 ? 'One image only on this orbit: focus a second date, same area.'
+    : 'One dot per focused image: Bt from left to right, Bn from bottom to top. Click two dots.';
+  if (!g) { $('pair').style.display = 'none'; return; }
+  const el = (tag, attrs, text) => { const e = document.createElementNS(ns, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text) e.textContent = text; svg.append(e); return e; };
+  const span = (v, min) => { let a = Math.min(...v), b = Math.max(...v); const m = Math.max(b - a, min) - (b - a); return [a - m / 2, b + m / 2]; };
+  const [t0, t1] = span(g.images.map(i => i.bt_days), 6), [b0, b1] = span(g.images.map(i => i.bn), 60);
+  const x = (v) => 48 + (v - t0) / (t1 - t0) * (W - 84), y = (v) => H - 40 - (v - b0) / (b1 - b0) * (H - 76);
+  el('text', { x: W - 6, y: H - 6, 'text-anchor': 'end', 'font-size': 10, fill: '#777' }, 'Bt (days) →'); el('text', { x: 5, y: 12, 'font-size': 10, fill: '#777' }, '↑ Bn (m)');
+  [b0, (b0 + b1) / 2, b1].forEach(v => { el('line', { x1: 34, x2: W - 8, y1: y(v), y2: y(v), stroke: '#eee' }); el('text', { x: 31, y: y(v) + 3, 'text-anchor': 'end', 'font-size': 9, fill: '#777' }, v.toFixed(0)); });
+  const im = Object.fromEntries(g.images.map(i => [i.product, i])), chosen = (p) => ifg.pick.includes(p.a) && ifg.pick.includes(p.b);
+  g.pairs.forEach(p => { const a = im[p.a], b = im[p.b], on = chosen(p);
+    el('line', { x1: x(a.bt_days), y1: y(a.bn), x2: x(b.bt_days), y2: y(b.bn), stroke: on ? '#187a3d' : '#bbb', 'stroke-width': on ? 3 : 1 }); });
+  g.images.forEach(i => { const on = ifg.pick.includes(i.product), c = el('circle', { cx: x(i.bt_days), cy: y(i.bn), r: on ? 8 : 6, fill: on ? '#187a3d' : ASC, stroke: '#fff', 'stroke-width': 2, style: 'cursor:pointer' });
+    const ti = document.createElementNS(ns, 'title'); ti.textContent = `${i.date}\nBn ${signed(i.bn)} m, ${i.bt_days.toFixed(0)} days after the first`; c.append(ti);
+    c.onclick = () => { ifg.pick = on ? ifg.pick.filter(q => q !== i.product) : [...ifg.pick.slice(-1), i.product]; drawNet(); }; });
+  if (g.images.length <= 8) g.images.forEach(i => el('text', { x: Math.min(W - 30, Math.max(34, x(i.bt_days))), y: y(i.bn) - 12, 'text-anchor': 'middle', 'font-size': 10, fill: '#333' }, i.date));
+  drawPair(g, g.pairs.find(chosen));
+}
+function drawPair(g, p) {
+  const box = $('pair'); box.style.display = ifg.pick.length === 2 ? '' : 'none'; if (ifg.pick.length !== 2) return;
+  if (!p) { box.textContent = 'These two images have too little ground in common, or no common polarisation: focus the same area in both.'; return; }
+  const ha = p.height_of_ambiguity;
+  box.innerHTML = `<b>${p.date_a} → ${p.date_b}</b><div class="big"><span style="color:#187a3d">Bn ${signed(p.bn)} m</span> · Bt ${p.bt_days.toFixed(0)} days</div>` +
+    `<div class="hint">one fringe = ${ha ? ha.toFixed(0) + ' m of height' : 'no relief'}, or 2.8 cm of movement. ${Math.round(100 * p.overlap)} % of ground in common.</div>` +
+    '<div class="row"><select id="p-pol"></select><button id="p-go" class="primary" style="margin:0; flex:2">≋ Make it</button></div>';
+  p.pols.forEach(q => $('p-pol').add(new Option(q.toUpperCase(), q)));
+  $('p-go').disabled = state.busy.focus;
+  $('p-go').onclick = () => runIfg('/api/ifg', { a: p.a, b: p.b, pol: $('p-pol').value });
+}
+async function runIfg(path, body) {
+  const lock = (on) => { state.busy.focus = on; $('d-go').disabled = on; if ($('p-go')) $('p-go').disabled = on; updateBulk(); if ($('c-focus')) $('c-focus').disabled = on || !(state.sel != null && state.products[state.sel].downloaded && state.products[state.sel].focusable); };
+  lock(true);
+  try {
+    follow(await api(path, body), async (j) => {
+      lock(false);
+      if (j.state === 'error') return toast(j.message);
+      $('ijob').style.display = 'none'; ifg.pick = [j.result.a, j.result.b]; await loadPairs(); showIfg(j.result.name);
+    }, ['ijob', 'ilog']);
+  } catch (e) { lock(false); toast(e.message); }
+}
+$('d-go').onclick = () => runIfg('/api/ifg_demo', { bn: $('d-bn').value, days: $('d-days').value });
+
+function drawMade() {
+  const d = $('made'); d.innerHTML = ifg.made.length ? '' : '<div class="hint">Nothing yet.</div>';
+  ifg.made.forEach(m => {
+    const e = document.createElement('div'), t = document.createElement('b'), n = document.createElement('div'), b = document.createElement('button');
+    e.className = 'made' + (m.name === ifg.shown ? ' on' : ''); t.textContent = `${m.date_a || '?'} → ${m.date_b || '?'}`; n.className = 'hint'; n.style.margin = 0;
+    n.textContent = `Bn ${signed(m.baseline.bn)} m · Bt ${m.baseline.bt_days.toFixed(0)} d · coherence ${m.coherence_land.toFixed(2)} · ${(m.polarisation || '').toUpperCase()}`;
+    const on = fringes && fringes.name === m.name; b.textContent = on ? '× remove from the map' : '▦ show on the map'; b.title = 'only the filtered fringes, one interferogram at a time';
+    b.onclick = (ev) => { ev.stopPropagation(); if (on) { dropFringes(); return drawMade(); }
+      dropFringes(); const [w, s, E, north] = m.bounds, box = L.latLngBounds([s, w], [north, E]);
+      fringes = { name: m.name, title: t.textContent, layer: L.imageOverlay(m.fringes, box, { pane: 'radar', zIndex: 30 }).addTo(map) };
+      drawOverlays(); drawMade(); showTab(false); map.fitBounds(box); };
+    e.onclick = () => showIfg(m.name); e.append(t, n); if (m.bounds) e.append(b); d.append(e);
+  });
+}
+function showIfg(name) {
+  const m = ifg.made.find(q => q.name === name); if (!m) return;
+  ifg.shown = name; $('ifg-empty').style.display = 'none'; $('ifg-view').style.display = '';
+  if ($('ifg-view').getAttribute('src') !== m.viewer) $('ifg-view').src = m.viewer;
+  const g = ifg.groups.findIndex(q => [m.a, m.b].every(n => q.images.some(i => i.product === n)));
+  if (g >= 0) { ifg.group = g; $('net-group').value = g; ifg.pick = [m.a, m.b]; drawNet(); }
+  $('ifg-figs').innerHTML = m.figures.map(f => `<a href="${f}" target="_blank"><img src="${f}" loading="lazy">${m.captions[f]}</a>`).join('');
+  drawMade();
 }
 
 // ------------------------------------------------------------------ the modes: explanation, drawing, demo

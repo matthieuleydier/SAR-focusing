@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>sarfocus: interferogram</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --a: #2a6fdb; --b: #e8743b; --n: #187a3d; --ink: #222; --muted: #666; --line: #ddd; --bg: #f7f7f5; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font: 13px/1.4 system-ui, -apple-system, sans-serif; color: var(--ink); }
+  body { display: flex; flex-direction: column; }
+  header { display: flex; gap: 22px; align-items: center; flex-wrap: wrap; padding: 6px 14px; background: var(--bg); border-bottom: 1px solid var(--line); }
+  #geom { width: 150px; height: 62px; flex: none; }
+  .num b { display: block; font-size: 17px; font-variant-numeric: tabular-nums; white-space: nowrap; } .num { color: var(--muted); font-size: 11px; } .num b { color: var(--ink); }
+  nav { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 14px 4px; }
+  button, select, input { font: inherit; }
+  nav button, .seg button { padding: 5px 10px; border: 1px solid #aaa; border-radius: 5px; background: #fff; cursor: pointer; }
+  nav button.on, .seg button.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+  #what { padding: 0 14px 8px; min-height: 26px; }
+  #view { flex: 1; min-height: 180px; position: relative; background: #202124; overflow: hidden; }
+  canvas#c { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+  #legend { position: absolute; right: 12px; top: 12px; width: 124px; background: #ffffffee; border-radius: 8px; padding: 8px; text-align: center; font-size: 11px; pointer-events: none; }
+  #legend canvas { width: 84px; height: 84px; display: block; margin: 0 auto 4px; }
+  #read { position: absolute; left: 12px; bottom: 12px; background: #ffffffee; border-radius: 6px; padding: 5px 9px; font-variant-numeric: tabular-nums; pointer-events: none; }
+  #handle { position: absolute; top: 0; bottom: 0; width: 22px; margin-left: -11px; cursor: ew-resize; display: none; touch-action: none; }
+  #handle::before { content: ''; position: absolute; left: 10px; width: 2px; top: 0; bottom: 0; background: #fff; }
+  #handle::after { content: '◂▸'; position: absolute; top: 50%; left: -4px; width: 30px; text-align: center; background: #fff; border-radius: 10px; font-size: 11px; line-height: 20px; }
+  footer { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; padding: 7px 14px; background: var(--bg); border-top: 1px solid var(--line); }
+  footer label { display: flex; gap: 6px; align-items: center; } .seg { display: flex; gap: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <svg id="geom" viewBox="0 0 150 62" role="img" aria-label="the two passes seen along the flight"></svg>
+  <div class="num"><b id="n-dates"></b><span id="n-sub"></span></div>
+  <div class="num"><b id="n-bn" style="color:var(--n)"></b>Bn, normal baseline</div>
+  <div class="num"><b id="n-bt"></b>Bt, temporal baseline</div>
+  <div class="num"><b id="n-ha"></b>of height = 1 fringe</div>
+  <div class="num"><b id="n-coh"></b>mean coherence on land</div>
+</header>
+<nav id="steps"></nav>
+<div id="what"></div>
+<div id="view"><canvas id="c"></canvas><div id="handle" title="drag to compare"></div>
+  <div id="legend"><canvas id="wheel" width="168" height="168"></canvas><span id="turn"></span></div>
+  <div id="read">move the mouse over the image</div></div>
+<footer>
+  <div class="seg" id="geo"></div>
+  <label>hide where coherence &lt; <b id="lim-v"></b><input id="lim" type="range" min="0" max="0.95" step="0.05" value="0.3"></label>
+  <label><input id="shade" type="checkbox" checked>brightness = amplitude</label>
+  <label>compare with <select id="other"></select></label>
+  <label>colours <select id="lut"><option value="twilight">twilight</option><option value="hsv">rainbow</option></select></label>
+  <button id="fit">Whole image</button>
+</footer>
+<script>
+const I = __INFO__;
+const $ = (id) => document.getElementById(id), B = I.baseline, HALF = 100 * I.wavelength_m / 2;
+const ha = B.height_of_ambiguity, haText = ha == null ? 'no' : ha > 9999 ? '> 9999 m' : `${ha.toFixed(0)} m`;
+const STEPS = [
+  ['amplitude', 'Amplitude', 'What the radar sees: how strongly the ground answers. No distance here.'],
+  ['raw', '1 · All the fringes', 's1 × conj(s2). The random part of both phases cancels; what is left is a difference of distances. Most fringes only come from the geometry.'],
+  ['flattened', '2 · Flat earth removed', `The fringes of a flat sea are subtracted: the relief appears, like contour lines, one every ${haText} of height.`],
+  ['residual', '3 · Relief removed', `The relief computed from the terrain model is subtracted. What is left: movement (one fringe = ${HALF.toFixed(1)} cm), atmosphere, errors, noise.`],
+  ['filtered', '4 · Filtered', 'The same, smoothed where it is clean (Goldstein). Read this one, together with the coherence.'],
+  ['coherence', 'Coherence', 'Where to trust the phase. White: the ground did not change. Black: noise (water, plants, ploughed fields).']];
+const PHASE = new Set(['raw', 'flattened', 'residual', 'filtered']);
+const s = { step: 'filtered', other: '', geo: I.views.map ? 'map' : 'radar', lim: 0.3, shade: true, lut: 'twilight', cut: 0.5 };
+const px = {};                                             // geometry -> layer -> Uint8Array
+let view = null, pics = {};                                // {k: screen pixels per image pixel, x, y: position of its corner}
+
+// ---------------------------------------------------------------- numbers and drawing of the geometry
+const sign = (v, d = 0) => (v < 0 ? '−' : '+') + Math.abs(v).toFixed(d);
+$('n-dates').textContent = I.date_a && I.date_b ? `${I.date_a} → ${I.date_b}` : 'Interferogram';
+$('n-sub').textContent = `${(I.polarisation || '').toUpperCase()} · pixels of ${I.cell_m[0].toFixed(0)} × ${I.cell_m[1].toFixed(0)} m`;
+$('n-bn').textContent = `${sign(B.bn)} m`; $('n-bt').textContent = `${sign(B.bt_days)} days`;
+$('n-ha').textContent = haText; $('n-coh').textContent = I.coherence_land.toFixed(2);
+$('n-bn').parentNode.title = `from ${sign(B.bn_near)} m (near range) to ${sign(B.bn_far)} m (far range); Bpar = ${sign(B.bpar)} m`;
+(() => {                                                   // right angles, wrong lengths
+  const a = B.incidence_deg * Math.PI / 180, los = [Math.sin(a), Math.cos(a)], n = [Math.cos(a), -Math.sin(a)], size = Math.hypot(B.bn, B.bpar) || 1;
+  const bn = 24 * B.bn / size, bp = 24 * B.bpar / size, m = [70, 24], v = [bn * n[0] + bp * los[0], bn * n[1] + bp * los[1]];
+  const s1 = [m[0] - v[0] / 2, m[1] - v[1] / 2], s2 = [m[0] + v[0] / 2, m[1] + v[1] / 2], q = [s1[0] + bp * los[0], s1[1] + bp * los[1]];
+  const k = (58 - m[1]) / los[1], p = [m[0] + k * los[0], 58], line = (u, w, c, d = '') => `<line x1="${u[0]}" y1="${u[1]}" x2="${w[0]}" y2="${w[1]}" stroke="${c}" stroke-width="1.6" stroke-dasharray="${d}"/>`;
+  $('geom').innerHTML = line([20, 58], [140, 58], '#777') + line(s1, p, 'var(--a)') + line(s2, p, 'var(--b)') + line(s1, q, '#999', '2 2') + line(q, s2, 'var(--n)') +
+    [[s1, 'var(--a)'], [s2, 'var(--b)']].map(([u, c]) => `<rect x="${u[0] - 3.5}" y="${u[1] - 3.5}" width="7" height="7" fill="${c}"/>`).join('') +
+    `<text x="4" y="14" font-size="10" fill="#666">seen along</text><text x="4" y="26" font-size="10" fill="#666">the flight</text>`;
+})();
+
+// ---------------------------------------------------------------- the values
+async function values(geo) {
+  if (px[geo]) return;
+  const V = I.views[geo], got = {};
+  await Promise.all(Object.entries(V.images).map(async ([name, url]) => {
+    const im = new Image(); im.src = url; await im.decode();
+    const c = document.createElement('canvas'); c.width = V.nx; c.height = V.ny;
+    const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(im, 0, 0);
+    const d = g.getImageData(0, 0, V.nx, V.ny).data, out = new Uint8Array(V.nx * V.ny);
+    for (let i = 0; i < out.length; i++) out[i] = d[4 * i];
+    got[name] = out; }));
+  px[geo] = got;
+}
+function picture(step) {
+  const V = I.views[s.geo], P = px[s.geo], c = document.createElement('canvas'); c.width = V.nx; c.height = V.ny;
+  const g = c.getContext('2d'), im = g.createImageData(V.nx, V.ny), d = im.data, lut = I.lut[s.lut], v = P[step], amp = P.amplitude, coh = P.coherence;
+  const phase = PHASE.has(step), lim = s.lim * 254;
+  for (let i = 0, j = 0; i < v.length; i++, j += 4) {
+    if (amp[i] === 255) continue;                          // no image: transparent
+    const a = amp[i] / 254;
+    if (!phase) d[j] = d[j + 1] = d[j + 2] = v[i];
+    else if (coh[i] < lim) d[j] = d[j + 1] = d[j + 2] = s.shade ? 25 + 140 * a : 90;
+    else { const q = lut[v[i]] || lut[254], b = s.shade ? 0.4 + 0.6 * a : 1; d[j] = q[0] * b; d[j + 1] = q[1] * b; d[j + 2] = q[2] * b; }
+    d[j + 3] = 255;
+  }
+  g.putImageData(im, 0, 0); return c;
+}
+
+// ---------------------------------------------------------------- drawing
+const canvas = $('c'), ctx = canvas.getContext('2d');
+function fit() {
+  const V = I.views[s.geo], w = canvas.clientWidth, h = canvas.clientHeight, k = 0.96 * Math.min(w / V.nx, h / (V.ny * V.aspect));
+  view = { k, x: (w - k * V.nx) / 2, y: (h - k * V.ny * V.aspect) / 2 }; draw();
+}
+function draw() {
+  if (!view || !pics.main) return;
+  const r = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight, V = I.views[s.geo];
+  if (canvas.width !== Math.round(w * r) || canvas.height !== Math.round(h * r)) { canvas.width = Math.round(w * r); canvas.height = Math.round(h * r); }
+  ctx.setTransform(r, 0, 0, r, 0, 0); ctx.clearRect(0, 0, w, h); ctx.imageSmoothingEnabled = view.k < 1; ctx.imageSmoothingQuality = 'high';
+  const put = (p) => ctx.drawImage(p, view.x, view.y, view.k * V.nx, view.k * V.ny * V.aspect);
+  put(pics.main);
+  $('handle').style.display = pics.other ? 'block' : 'none';
+  if (pics.other) {                                        // the other step, on the right of the handle
+    const x = s.cut * w; $('handle').style.left = x + 'px';
+    ctx.save(); ctx.beginPath(); ctx.rect(x, 0, w - x, h); ctx.clip(); ctx.clearRect(x, 0, w - x, h); put(pics.other); ctx.restore();
+    ctx.font = '600 12px system-ui'; ctx.textBaseline = 'top';
+    [[s.step, x - 14, 'right'], [s.other, x + 14, 'left']].forEach(([k, at, al]) => { const t = STEPS.find(q => q[0] === k)[1], tw = ctx.measureText(t).width;
+      ctx.textAlign = al; ctx.fillStyle = '#000a'; ctx.fillRect(al === 'left' ? at - 5 : at - tw - 5, 9, tw + 10, 20); ctx.fillStyle = '#fff'; ctx.fillText(t, at, 13); });
+  }
+}
+function legend() {
+  const phase = PHASE.has(s.step); $('legend').style.display = phase ? '' : 'none'; if (!phase) return;
+  const c = $('wheel'), g = c.getContext('2d'), n = 168, lut = I.lut[s.lut]; g.clearRect(0, 0, n, n);
+  for (let i = 0; i < 254; i++) { g.beginPath(); g.strokeStyle = `rgb(${lut[i]})`; g.lineWidth = 26;
+    g.arc(n / 2, n / 2, 66, (i / 254 - 0.75) * 2 * Math.PI, ((i + 1.6) / 254 - 0.75) * 2 * Math.PI); g.stroke(); }
+  g.fillStyle = '#222'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = '600 26px system-ui';
+  g.fillText(s.step === 'flattened' ? haText : s.step === 'raw' ? '1 turn' : HALF.toFixed(1) + ' cm', n / 2, n / 2);
+  $('turn').textContent = { raw: 'one fringe = half a wavelength of distance', flattened: 'of height for one colour cycle',
+    residual: 'towards or away from the satellite for one colour cycle' }[s.step] || 'towards or away from the satellite for one colour cycle';
+}
+async function refresh(refit) {
+  await values(s.geo);
+  pics = { main: picture(s.step), other: s.other && s.other !== s.step ? picture(s.other) : null };
+  document.querySelectorAll('#steps button').forEach(b => b.classList.toggle('on', b.dataset.k === s.step));
+  document.querySelectorAll('#geo button').forEach(b => b.classList.toggle('on', b.dataset.k === s.geo));
+  $('what').textContent = STEPS.find(q => q[0] === s.step)[2]; $('lim-v').textContent = s.lim.toFixed(2);
+  legend(); if (refit || !view) fit(); else draw();
+}
+
+// ---------------------------------------------------------------- controls
+STEPS.forEach(([k, name]) => { const b = document.createElement('button'); b.textContent = name; b.dataset.k = k; b.onclick = () => { s.step = k; refresh(); }; $('steps').append(b); });
+$('other').innerHTML = '<option value="">nothing</option>' + STEPS.map(([k, n]) => `<option value="${k}">${n}</option>`).join('');
+[['map', 'North up'], ['radar', 'As the radar sees it']].filter(([k]) => I.views[k]).forEach(([k, n]) => { const b = document.createElement('button');
+  b.textContent = n; b.dataset.k = k; b.onclick = () => { s.geo = k; refresh(true); }; $('geo').append(b); });
+$('lim').oninput = (e) => { s.lim = +e.target.value; refresh(); };
+$('shade').onchange = (e) => { s.shade = e.target.checked; refresh(); };
+$('other').onchange = (e) => { s.other = e.target.value; refresh(); };
+$('lut').onchange = (e) => { s.lut = e.target.value; refresh(); };
+$('fit').onclick = fit;
+let grab = null;
+canvas.onpointerdown = (e) => { grab = [e.clientX - view.x, e.clientY - view.y]; canvas.setPointerCapture(e.pointerId); canvas.style.cursor = 'grabbing'; };
+canvas.onpointerup = canvas.onpointercancel = () => { grab = null; canvas.style.cursor = ''; };
+canvas.onpointermove = (e) => { if (grab) { view.x = e.clientX - grab[0]; view.y = e.clientY - grab[1]; draw(); } read(e); };
+canvas.addEventListener('wheel', (e) => { e.preventDefault(); if (!view) return;
+  const f = Math.exp(-Math.max(-60, Math.min(60, e.deltaY)) * 0.006), k = Math.min(40, Math.max(0.05, view.k * f)), g = k / view.k;
+  view = { k, x: e.offsetX - (e.offsetX - view.x) * g, y: e.offsetY - (e.offsetY - view.y) * g }; draw(); }, { passive: false });
+const hd = $('handle'); let sliding = false;
+hd.onpointerdown = (e) => { sliding = true; hd.setPointerCapture(e.pointerId); };
+hd.onpointerup = hd.onpointercancel = () => sliding = false;
+hd.onpointermove = (e) => { if (sliding) { const r = canvas.getBoundingClientRect(); s.cut = Math.min(0.98, Math.max(0.02, (e.clientX - r.left) / r.width)); draw(); } };
+function read(e) {
+  const V = I.views[s.geo], P = px[s.geo]; if (!P || !view) return;
+  const x = Math.floor((e.offsetX - view.x) / view.k), y = Math.floor((e.offsetY - view.y) / view.k / V.aspect), i = y * V.nx + x;
+  if (x < 0 || y < 0 || x >= V.nx || y >= V.ny || P.amplitude[i] === 255) return $('read').textContent = 'outside of the image';
+  const coh = P.coherence[i] / 254, h = V.h0 + P.height[i] / 254 * (V.h1 - V.h0), k = PHASE.has(s.step) ? s.step : 'filtered', turn = P[k][i] / 254 - 0.5;
+  $('read').textContent = `terrain ${h.toFixed(0)} m · coherence ${coh.toFixed(2)} · phase ${sign(turn, 2)} turn` +
+    (coh < 0.3 ? ' (noise)' : k === 'residual' || k === 'filtered' ? ` = ${sign(-turn * HALF, 1)} cm towards the satellite, if it is a movement` : '');
+}
+new ResizeObserver(() => view ? draw() : fit()).observe(canvas);
+refresh(true);
+</script>
+</body>
+</html>
