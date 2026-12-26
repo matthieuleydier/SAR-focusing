@@ -134,7 +134,7 @@ def plot_coregistration(ifg: Interferogram):
     ax[1].add_patch(plt.Circle((ifg.meta["shift_px"][1], ifg.meta["shift_px"][0]), 0.1, fill=False, color=ORANGE, lw=2))
     m = max(0.3, 1.2 * np.abs([o.d_col[u], o.d_row[u]]).max()) if u.any() else 1
     ax[1].set(xlim=(-m, m), ylim=(-m, m), aspect="equal", xlabel="columns", ylabel="lines",
-              title="Shift left after the prediction from the orbits\n(orange circle: 1/10 pixel, what we need)")
+              title="Shift left after the prediction from the orbits\n(orange circle: 1/10 pixel, " + ("a first step: see next)" if o.seams else "what we need)"))
     ax[1].grid(alpha=0.3)
     d = np.linspace(-1.5, 1.5, 301)
     f = np.linspace(-0.5, 0.5, 400)
@@ -147,6 +147,50 @@ def plot_coregistration(ifg: Interferogram):
     ax[2].grid(alpha=0.3)
     for a in ax:
         a.title.set_fontsize(11)
+    return fig
+
+
+# ----------------------------------------------------------------------------- 2b. IW, EW: the seams of the bursts
+def plot_seams(ifg: Interferogram, wrong: float = 0.02):
+    """Why does IW need 1/1000 line? wrong: error of alignment [lines] shown as an example."""
+    s = ifg.offsets.seams
+    la, lr = ifg.looks
+    n, k = ifg.z.shape
+    fig, ax = plt.subplots(1, 4, figsize=(18, 5.8), constrained_layout=True, width_ratios=[0.9, 1, 1, 1.1])
+    f = s.doppler[:n]
+    y = np.arange(n) * la
+    edges = [0, *(int(v) // la for v in s.line), n]
+    for a, b in zip(edges[:-1], edges[1:]):
+        ax[0].plot(f[a:b], y[a:b], color=BLUE, lw=2)
+        if b - a > n / 4:
+            ax[0].text(np.mean(f[a:b]) - s.prf, (y[a] + y[b - 1]) / 2, "one burst  ", ha="right", va="center", color=BLUE, fontsize=9)
+    ax[0].axvspan(-s.prf / 2, s.prf / 2, color=GREY, alpha=0.2, lw=0)
+    ax[0].text(-s.prf / 2, 0.72 * n * la, f"grey: all that \n{s.prf:.0f} lines/s can hold ", ha="right", va="center", color="0.3", fontsize=8)
+    ax[0].set(ylim=(n * la, 0), xlabel="Doppler centroid [Hz]", ylabel="line (time) ↓",
+              title=f"The beam rotates: the Doppler runs,\nand jumps by {abs(s.doppler_gap):.0f} Hz at each seam")
+    error = np.exp(2j * np.pi * f * wrong / s.prf)[:, None]
+    for a, z, t in ((ax[1], ifg.filtered * error, f"If the images were {1000 * wrong:.0f}/1000 line apart ({100 * wrong * ifg.meta['cell_m'][0] / la:.0f} cm):\n"
+                     f"false slopes, jumps of {2 * np.pi * abs(s.doppler_gap) * wrong / s.prf:.1f} rad"),
+                    (ax[2], ifg.filtered, "This interferogram (relief removed):\nthe seams should be invisible")):
+        im = a.imshow(_angle(z), extent=[0, k * lr, n * la, 0], **PHASE)
+        a.set(xticks=[], yticks=s.line, yticklabels=["seam"] * s.line.size, xlabel="slant range →", title=t, aspect="auto")
+    _phase_bar(fig, im, ax[1:3])
+    good = s.weight > 0.03
+    for v, c, name in ((s.before, ORANGE, "after the patches (step 2)"), (s.after, BLUE, "after the seams (step 2b)")):
+        if v is s.after and not s.corrected:
+            continue
+        for i, row in enumerate(v):
+            ax[3].plot(s.col[good[i]], row[good[i]], "o", color=c, ms=5, alpha=0.8, label=name if i == 0 else None)
+    m = max(0.3, 1.2 * np.abs(s.before[good]).max()) if good.any() else 0.3
+    ax[3].axhline(0, color=GREY, lw=0.8)
+    ax[3].set(ylim=(-m, m), xlim=(0, k * lr), xlabel="column", ylabel="phase jump at the seams [rad]",
+              title=f"Measured where two bursts saw the same ground\n({s.shared.min()} lines at each seam)")
+    ax[3].secondary_yaxis("right", functions=(lambda v: 1000 * v * s.lines_per_radian, lambda v: v / 1000 / s.lines_per_radian)).set_ylabel(
+        "error of alignment [1/1000 line]")
+    ax[3].legend(loc="lower right", fontsize=9)
+    ax[3].grid(alpha=0.3)
+    for a in ax:
+        a.title.set_fontsize(10.5)
     return fig
 
 

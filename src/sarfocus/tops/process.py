@@ -22,6 +22,7 @@ import numpy as np
 from ..level0 import Level0Product, replica_chirp
 from ..level0.bursts import Burst, burst_times, pulse_rows, select_bursts
 from ..level0.constants import C_LIGHT, FC
+from ..features.strips import burst_doppler
 from ..modes import MODES
 from ..slc import SLC
 from ..stripmap import doppler, orbit, rda
@@ -45,6 +46,7 @@ class PreparedBurst:
     check: steering.SteeringCheck
     line0: int                    # its reference line in the common grid
     lines: tuple[int, int] = (0, 0)       # first and last+1 line it fills, common grid
+    every: tuple[int, int] = (0, 0)       # the same, with the lines given to its neighbours by `share_lines`
 
     def valid_lines(self) -> tuple[int, int]:
         ln = self.geom.lines()
@@ -100,7 +102,7 @@ def share_lines(prepared: list[PreparedBurst], max_gap: int = 200) -> list[int]:
     Returns the overlap, in lines, between consecutive bursts (negative = a gap)."""
     overlaps = []
     for p in prepared:
-        p.lines = p.valid_lines()
+        p.lines = p.every = p.valid_lines()
     for a, b in zip(prepared[:-1], prepared[1:]):
         end, start = a.lines[1], b.lines[0]
         overlaps.append(end - start)
@@ -180,6 +182,7 @@ def focus_tops(product: Level0Product, pols, manifest: dict, clock, swaths=None,
                     a, b = int(np.ceil((window.t0 - t_grid) / step)), int(np.floor((window.t1 - t_grid) / step)) + 1
                     for p in prepared:
                         p.lines = max(a, p.lines[0]), min(b, p.lines[1])
+                        p.every = max(a, p.every[0]), min(b, p.every[1])
                     prepared = [p for p in prepared if p.lines[1] - p.lines[0] > 1]
                     if not prepared:
                         clock(f"{tag}: no complete line over the area, skipped")
@@ -216,28 +219,38 @@ def focus_tops(product: Level0Product, pols, manifest: dict, clock, swaths=None,
                     del prepared_all[name]
                     continue
             image = np.zeros((last_line - first_line, n_rg), np.complex64)
-            for p, b in zip(prepared, mine):
+            extra = {}
+            for k, (p, b) in enumerate(zip(prepared, mine)):
                 raw, rc, _ = read_burst(l0, b, range_window)
                 if rc.shape[0] != p.geom.n_az:                 # a pulse more or less than in the first pol
                     fixed = np.zeros((p.geom.n_az, rc.shape[1]), np.complex64)
                     n = min(rc.shape[0], p.geom.n_az)
                     fixed[:n] = rc[:n]
                     rc = fixed
-                lines = np.arange(*p.lines) - p.line0
+                # the lines shared with a neighbour are focused too: they align the images of an interferogram
+                start, stop = min(p.every[0], p.lines[0]), max(p.every[1], p.lines[1])
+                lines = np.arange(start, stop) - p.line0
                 r_first = raw.range_axis()[0]
                 shift = int(round((r_first - prepared[0].geom.r_first) / p.geom.range_pixel))
-                a = p.lines[0] - first_line
                 # columns of the output that this burst has: the listening window can move (SWST)
                 lo, hi = max(col0, shift), min(col0 + n_rg, shift + rc.shape[1])
-                image[a:a + lines.size, lo - col0:hi - col0] = focus.focus_burst(
-                    rc, p.geom, lines, taper, slice(lo - shift, hi - shift))
-                clock(f"{tag}: burst {b.number} focused, {b.n_echoes} pulses -> {lines.size} lines")
+                whole = np.zeros((lines.size, n_rg), np.complex64)
+                whole[:, lo - col0:hi - col0] = focus.focus_burst(rc, p.geom, lines, taper, slice(lo - shift, hi - shift))
+                a, z = p.lines[0] - start, p.lines[1] - start
+                image[p.lines[0] - first_line:p.lines[1] - first_line] = whole[a:z]
+                for side, part in (("before", whole[:a]), ("after", whole[z:])):
+                    if part.shape[0]:
+                        extra[f"burst_{k}_{side}"] = part.copy()
+                clock(f"{tag}: burst {b.number} focused, {b.n_echoes} pulses -> {z - a} lines"
+                      + (f" (+ {lines.size - z + a} shared with its neighbours)" if lines.size > z - a else ""))
                 if fig and ip == 0 and name == demo_swath and p is prepared[len(prepared) // 2]:
                     _burst_figures(viz, save, fig, raw, rc, p, taper, clock, slice(lo - shift, hi - shift))
 
             slc = _make_slc(image, prepared, product, manifest, mode, pol, name, range_window, azimuth_window,
                             t_grid + first_line * step, col0)
+            slc.extra = extra
             slc.meta["orbit"] = orbit.pvt_to_meta(pvt)
+            slc.meta["range_bandwidth_hz"] = float(np.median(l0.headers["bandwidth_hz"][mine[0].packets]))
             slc.meta["tx_delay_s"] = tx_delay(l0.headers, mine[0].packets)
             if window is not None:
                 slc.meta["aoi"] = window.meta()
@@ -291,8 +304,10 @@ def _make_slc(image, prepared, product, manifest, mode, pol, name, range_window,
     g, geo = mid.geom, mid.geo
     v_ground = float(np.median(geo.v_ground))
     first = prepared[0].lines[0]
+    cols = slice(col0, col0 + image.shape[1])
     ramp = [{"first_line": p.lines[0] - first, "last_line": p.lines[1] - first - 1,
-             "mid_line": p.line0 - first, "fdc_hz": p.geom.f0} for p in prepared]
+             "mid_line": p.line0 - first, "fdc_hz": p.geom.f0,
+             **burst_doppler(p.geom.alpha()[cols], p.geom.fdc[cols], p.geom.ks)} for p in prepared]
     return SLC(image, {
         "product": product.path.name, "mode": mode.key, "swath": name, "polarisation": pol,
         "wavelength_m": g.wavelength, "prf_hz": 1 / g.line_step, "pulse_prf_hz": g.prf, "fs_hz": g.fs,
@@ -305,7 +320,7 @@ def _make_slc(image, prepared, product, manifest, mode, pol, name, range_window,
         "doppler_centroid_hz": [float(min(p.geom.fdc.min() for p in prepared)),
                                 float(max(p.geom.fdc.max() for p in prepared))],
         "v_eff_m_s": [float(geo.v_eff.min()), float(geo.v_eff.max())],
-        # what is needed to deramp the SLC before resampling it (interferometry)
+        # what is needed to deramp the SLC before resampling it (features/strips.py)
         "steering_hz_per_s": float(g.ks), "bursts": ramp, "target_bandwidth_hz": g.target_band,
         "range_window": range_window, "azimuth_window": azimuth_window, "looks": [1, 1], **manifest,
     })

@@ -2,7 +2,7 @@
 
 Context for any AI assistant (or person) starting to work on this repository.
 The [README](README.md) says how to *use* sarfocus; this file says why it is the way it is, how to
-change it, and what is proven or not. State of the project: **2026-12-26** (interferograms added).
+change it, and what is proven or not. State of the project: **2026-12-26** (interferograms, SM then IW).
 
 ## The goal
 
@@ -27,7 +27,7 @@ Matthieu mostly writes in French: answer in French. Code, docstrings, figures, R
 uv sync --extra fast                       # environment; `fast` = numba, needed by the end-to-end tests
 uv run sarfocus demo --mode sm             # whole chain on a synthetic product (also iw, ew, wv)
 uv run sarfocus map --demo                 # geocoding on a simulated island (downloads terrain tiles)
-uv run sarfocus ifg --demo                 # interferogram of two simulated passes over Ischia
+uv run sarfocus ifg --demo                 # interferogram of two simulated passes over Ischia (--mode iw: Briancon)
 uv run sarfocus compare --demo             # comparison with ESA, on a synthetic pair
 uv run sarfocus <command> --help
 
@@ -35,7 +35,7 @@ uv run pytest tests/test_stripmap.py       # one file: do this while working
 uv run pytest                              # everything: about 4-5 minutes on 4 cores
 ```
 
-- Five test files take 45 s or more each (`test_modes`, `test_aoi_focus`, `test_validate`, `test_mapping`, `test_interferogram`); the other nine take
+- Six test files take 45 s or more each (`test_modes`, `test_aoi_focus`, `test_validate`, `test_mapping`, `test_interferogram`, `test_ifg_iw`); the other nine take
   under 20 s each. Several files can run at the same time in separate processes.
 - `test_level0_crosscheck.py` is skipped unless you add its group: `uv sync --extra fast --group crosscheck`.
 - There is no CI and no linter configured: running the tests before a pull request is up to you.
@@ -51,6 +51,8 @@ The README has the [full layout](README.md#layout). To find your way:
   (squint, varying velocity, big matrices). Don't merge them.
 - IW and EW go through `tops/`, WV through `wave.py`; `focus_product` chooses from the packet headers.
 - Computation and figures are separate: `*viz.py` files only draw.
+- `features/strips.py` cuts an image into bursts for the interferograms (one strip in Stripmap). Any resampling of an IW or EW image must go
+  through it: the Doppler runs with time and has to be removed first.
 - `features/` is what we do with `SLC` objects: interferograms and coherence today, calibration and segmentation later.
 
 ## Decisions already made
@@ -77,6 +79,8 @@ The README has the [full layout](README.md#layout). To find your way:
   -π/4 from the azimuth FFT is left in; it cancels between two of our images.
 - **Interferogram**: `s1 * conj(s2)`, first date first, so phase = `4π/λ (R2 - R1)`; ground coming closer = negative phase. `Bn > 0` = second satellite
   above the line of sight of the first; the phase then *decreases* with height.
+- **IW / EW images**: `SLC.extra` keeps the lines a burst shares with its neighbours (not shown in `data`), and `meta["bursts"]` its Doppler. The
+  alignment along the track must be good to ~1/1000 line (`align_bursts`). A cropped SLC loses its bursts.
 - **Doppler**: frequencies are unwrapped around the centroid, `[fdc - PRF/2, fdc + PRF/2)`. The ambiguity is assumed to be 0.
 - **Range**: `INTERNAL_DELAY_S` (`level0/constants.py`), the time spent inside the instrument (~65 m), is removed.
   `DELTA_T_SUPPL` is another delay, and it stays.
@@ -101,6 +105,7 @@ The README has the [full layout](README.md#layout). To find your way:
 | IW, EW, WV | Tested on simulated echoes only; no real result has been checked. `compare` handles Stripmap only |
 | Image on the map | Tested on simulated images. **Not confirmed on a real product yet**: look at the "position check" line in the log and at `map_5_check.png` |
 | Interferograms | Tested on simulated pairs, one of them from raw data through our focusing: the tests accept 0.15 rad of mean error at most, 0.35 rad of spread. **No real pair yet** |
+| Interferograms, IW | Tested on simulated pairs: drawn over Briancon, and 3 short IW1 bursts from raw data through our focusing (0.02 rad of slow error at full coherence). **No real pair yet**. EW: same code, never tested |
 | Instrument delay | From ESA's annotations for S1A, S1B, S1C; a guess for S1D |
 
 Known simplifications: no secondary range compression, no antenna pattern or radiometric calibration, one velocity
@@ -127,7 +132,8 @@ with the numbers above.
 
 1. Confirm the image on the map with the real product.
 2. Amplitude: calibration, speckle reduction, HH/HV colours, changes between two dates.
-3. Interferograms: the simulated pair works; next, a real Stripmap pair (same relative orbit), then phase unwrapping. IW needs a much finer co-registration.
+3. Interferograms: the simulated pairs work (SM, IW); next, a real IW pair over Briancon (the owner has the images), then phase unwrapping and merging the
+   IW sub-swaths.
 4. Segmentation (water, city, vegetation) from amplitude and coherence.
 
 This order is a proposal, not a decision: ask before starting a new step. Validating IW against ESA is also open.

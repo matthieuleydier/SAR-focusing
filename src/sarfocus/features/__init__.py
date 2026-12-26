@@ -6,6 +6,7 @@ Every feature takes `sarfocus.slc.SLC` objects, which carry the complex image
     baseline.py               Bn, Bt, height of ambiguity of two images, from their orbits
     pairs.py                  which focused images can interfere?
     interferogram.py          coregistration, s1 * conj(s2), flat earth, relief, coherence, filter
+    strips.py                 bursts of IW and EW: one strip each, with its running Doppler
     interferogram_viz.py      one figure per step
     interferogram_export.py   the files and the viewer
     pair_demo.py              two simulated passes, with a known answer

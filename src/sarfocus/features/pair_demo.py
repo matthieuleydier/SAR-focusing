@@ -10,7 +10,12 @@ come out of the distances. What is in the second pass:
     - the summit rose by `uplift` metres (invented!)                                   -> the movement to find
     - some fields changed: the longer `days`, the more they did; the sea always does   -> coherence
 
-Real: the relief of Ischia (if it can be downloaded). Invented: the orbits, the fields, the movement. Missing: the
+    ref, sec, terrain, truth = simulate_pair(mode="IW", aoi=BRIANCON)
+
+In IW, three bursts of IW1 over the mountains around Briancon. Each burst is drawn on its own with its running Doppler
+(strips.py), and the two passes do not start their bursts at exactly the same place.
+
+Real: the relief (if it can be downloaded). Invented: the orbits, the fields, the movement. Missing: the
 atmosphere, which adds slow phase variations to every real interferogram. The images are drawn directly, without raw
 data; the path through our own focusing is checked in tests/test_interferogram.py.
 """
@@ -19,24 +24,48 @@ from __future__ import annotations
 
 import datetime as dt
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
 
 import numpy as np
 from scipy import fft as sfft
 
+from ..catalog.aoi import AOI
 from ..catalog.geoid import geoid_height
 from ..catalog.terrain import Terrain
 from ..geocode import geodetic_to_ecef, ground_to_radar
 from ..level0.constants import C_LIGHT, FC
 from ..mapping import RadarGrid, terrain_for_map
+from ..modes import MODES
 from ..mapping_demo import DR, ISCHIA, PRF, TX_DELAY, island_terrain, pass_over
 from ..slc import SLC
 from ..stripmap.orbit import Orbit, pvt_to_meta
+from ..tops.steering import fm_rate, steering_doppler_rate
+from .strips import Strip
 
 LAM = C_LIGHT / FC
 OVER = 3                                                  # finer grid on which the reflectors are dropped
 BAND_AZ, BAND_RG = 1300.0, 42e6                           # bandwidths of the images [Hz]
 FIRST_DAY = dt.datetime(2026, 1, 1, 17, 5, 0)
 INVENTED = "invented island"
+BRIANCON = AOI.from_bbox(6.56, 44.79, 6.72, 45.01, "Briancon")
+
+
+@dataclass(frozen=True)
+class Radar:
+    """What changes from one mode to the other."""
+    prf: float                    # lines per second
+    dr: float
+    band_az: float                # bandwidths of the images [Hz]
+    band_rg: float
+    tx_delay: float
+    pol: str
+    spacing_m: float              # distance between two reflectors
+
+
+# IW1: ~320 Hz of Doppler per target, as our focusing keeps (tops/focus.py)
+RADARS = {"SM": Radar(PRF, DR, BAND_AZ, BAND_RG, TX_DELAY, "hh", 3.0),
+          "IW": Radar(1 / MODES["IW"].azimuth_step_s, C_LIGHT / 2 / 64.345e6, 320.0, 50e6, TX_DELAY, "vv", 6.0)}
+LATE_S = 0.0031                                           # the bursts of the second pass start this late
 
 
 def demo_terrain(aoi=ISCHIA) -> Terrain:
@@ -74,8 +103,8 @@ class Ground:
         # how many days before a field no longer looks like itself: rock and houses, meadows, crops
         self.memory = rng.choice([400.0, 60.0, 12.0], (97, 89), p=[0.45, 0.35, 0.2])
         self.sea = float(geoid_height(self.lon0, self.lat0))
-        # the uplift is centred on the summit
-        y, x = np.meshgrid(self.lats[::20], self.lons[::20], indexing="ij")
+        # the uplift is centred on the highest point, away from the edges
+        y, x = np.meshgrid(np.linspace(s + (n - s) / 4, n - (n - s) / 4, 200), np.linspace(w + (e - w) / 4, e - (e - w) / 4, 200), indexing="ij")
         h = terrain.smooth_at(x, y)
         k = np.unravel_index(np.argmax(h), h.shape)
         self.top = float(x[k]), float(y[k])
@@ -110,8 +139,10 @@ class Ground:
         return lo, la, h + self.sea + (self.movement(lo, la) if days else 0.0), amp
 
 
-def draw_image(radar: RadarGrid, ground: Ground, days: float, noise: float, seed: int) -> np.ndarray:
-    """Every reflector -> its place in the image, then the bandwidth of the radar gives it its width."""
+def draw_image(radar: RadarGrid, ground: Ground, days: float, noise: float, seed: int, kind: Radar = RADARS["SM"], carrier=None) -> np.ndarray:
+    """Every reflector -> its place in the image, then the bandwidth of the radar gives it its width.
+    carrier(line, column): phase of a running Doppler (strips.py). It is removed from each reflector at its true place and put back on
+    each pixel: in between the spectrum stands still, and is filtered as in Stripmap."""
     ny, nx = (sfft.next_fast_len(n + 32) for n in radar.shape)
     fine = np.zeros((ny * OVER, nx * OVER), np.complex64)
 
@@ -123,6 +154,8 @@ def draw_image(radar: RadarGrid, ground: Ground, days: float, noise: float, seed
         if not ok.any():
             return None
         i, j, a = i[ok], j[ok], (amp * np.exp(-4j * np.pi / LAM * r))[ok]
+        if carrier is not None:
+            a = a * np.exp(-1j * carrier(i / OVER - 16, j / OVER - 16))
         a0, b0 = i.astype(int), j.astype(int)
         u, v = i - a0, j - b0
         top, n, m = a0.min(), np.ptp(a0) + 2, fine.shape[1]
@@ -142,49 +175,95 @@ def draw_image(radar: RadarGrid, ground: Ground, days: float, noise: float, seed
     def window(f, fs, band):                                              # Hamming, as in our focusing
         w = np.where(np.abs(f * fs) < band / 2, 0.54 + 0.46 * np.cos(2 * np.pi * f * fs / band), 0)
         return w / np.sinc(f / OVER) ** 2                                 # and undo the sharing between cells
-    spec *= window(sfft.fftfreq(ny), PRF, BAND_AZ)[:, None].astype(np.float32)
-    spec *= window(sfft.fftfreq(nx), C_LIGHT / 2 / DR, BAND_RG)[None].astype(np.float32)
+    spec *= window(sfft.fftfreq(ny), kind.prf, kind.band_az)[:, None].astype(np.float32)
+    spec *= window(sfft.fftfreq(nx), C_LIGHT / 2 / kind.dr, kind.band_rg)[None].astype(np.float32)
     img = sfft.ifft2(spec, workers=-1)[16:16 + radar.shape[0], 16:16 + radar.shape[1]]
+    if carrier is not None:
+        img = img * np.exp(1j * carrier(np.arange(img.shape[0])[:, None], np.arange(img.shape[1])[None])).astype(np.complex64)
     img /= np.sqrt(np.mean(np.abs(img) ** 2))
     rng = np.random.default_rng([seed, 7])
     img += noise / np.sqrt(2) * (rng.standard_normal(img.shape, np.float32) + 1j * rng.standard_normal(img.shape, np.float32))
     return img.astype(np.complex64)
 
 
+def draw_bursts(radar: RadarGrid, ground: Ground, days: float, noise: float, seed: int, kind: Radar, centre: float):
+    """The same in IW. centre: line at the middle of the central burst. Returns (image, extra, bursts), as tops/process.py makes them."""
+    sub, cycle = MODES["IW"].swath("IW1"), MODES["IW"].cycle_s * radar.prf
+    v_sat, v_eff = 7590.0, 7090.0                         # typical velocities (stripmap/orbit.py)
+    ks = steering_doppler_rate(sub.steering_deg_s, v_sat, LAM)
+    r = radar.r0 + np.arange(radar.shape[1]) * radar.dr
+    kt = np.polyfit(np.arange(r.size), ks / (1 - ks / fm_rate(r, v_eff, LAM)), 3)
+    n = radar.shape[0]
+    half, shared = cycle / 2, 60                          # lines seen by both bursts on each side of the seam
+    img, extra, bursts = np.zeros(radar.shape, np.complex64), {}, []
+    for b in range(-9, 10):
+        mid = centre + b * cycle
+        first, last = max(0, round(mid - half)), min(n, round(mid + half))
+        if last - first < 2:
+            continue
+        a, z = max(0, first - shared), min(n, last + shared)
+        s = Strip(img, a, first, last, radar.prf, np.array([0.0]), kt, mid)
+        part = draw_image(replace(radar, t0=radar.t0 + a / radar.prf, shape=(z - a, radar.shape[1])), ground, days, noise, seed + 10 * len(bursts), kind,
+                          lambda i, j, s=s, a=a: s.carrier(i + a, j))
+        img[first:last] = part[first - a:last - a]
+        for side, x in (("before", part[:first - a]), ("after", part[last - a:])):
+            if x.shape[0]:
+                extra[f"burst_{len(bursts)}_{side}"] = x.copy()
+        at = np.linspace(0, r.size - 1, 5)
+        bursts.append({"first_line": first, "last_line": last - 1, "mid_line": mid, "fdc_hz": 0.0, "doppler_mid_hz": [0.0] * 5,
+                       "doppler_slope_hz_per_s": np.polyval(kt, at).tolist()})
+    return img, extra, bursts
+
+
+def demo_name(mode: str = "SM", bn: float | None = None, days: float = 0) -> str:
+    """Product name of a simulated image. bn = None: the first pass."""
+    return f"S1X_DEMO_IFG_{'' if mode == 'SM' else mode + '_'}" + ("REF" if bn is None else f"{days:g}D_BN{bn:g}")
+
+
 def simulate_pair(bn: float = 150.0, days: float = 12.0, bpar: float = 40.0, uplift: float = 0.05, terrain: Terrain | None = None,
-                  aoi=ISCHIA, spacing_m: float = 3.0, noise: float = 0.15, seed: int = 0, first: SLC | None = None):
+                  aoi=None, spacing_m: float | None = None, noise: float = 0.15, seed: int = 0, first: SLC | None = None, mode: str = "SM"):
     """Returns (first image, second image, terrain, truth). `first`: the first image of an earlier call with the
     same options, to not draw it again. truth: the Ground object, which knows the movement and the coherence."""
     if days == 0:
         raise ValueError("the two passes need at least a fraction of a day between them")
     if abs(bn) > 5000:
         raise ValueError(f"with Bn = {bn:.0f} m the two images would have (almost) nothing in common: stay under 5000 m")
+    aoi = aoi or (ISCHIA if mode == "SM" else BRIANCON)
+    kind = RADARS[mode]
     terrain = terrain or demo_terrain(aoi)
     lon0, lat0 = aoi.centre
     pvt, t_mid, _ = pass_over(lon0, lat0, 35.0)
     gps = (FIRST_DAY - dt.datetime(1980, 1, 6)).total_seconds()
     pvt = dict(pvt, t=pvt["t"] - t_mid + gps)
-    ground = Ground(terrain, aoi, spacing_m, uplift, seed)
+    ground = Ground(terrain, aoi, spacing_m or kind.spacing_m, uplift, seed)
     w, s, e, n = aoi.bounds
     c_lon, c_lat = np.array([w, e, e, w] * 2), np.array([s, s, n, n] * 2)
+    level = ground.sea + (0.0 if mode == "SM" else float(terrain.height.mean()))
     slcs = []
     for k, records in enumerate((pvt, second_pass(pvt, gps, lon0, lat0, bn, bpar, days))):
         if k == 0 and first is not None:
             slcs.append(first)
             continue
         orb = Orbit.from_pvt(records)
-        t, r, _ = ground_to_radar(orb, c_lon, c_lat, np.repeat([ground.sea, ground.sea + 100], 4))
-        shape = (int(np.ptp(t) * PRF), int(np.ptp(r) / DR))
-        radar = RadarGrid(orb, 0.0, PRF, float(r.min()) + 11.3 * k, DR, shape, TX_DELAY)
+        t, r, _ = ground_to_radar(orb, c_lon, c_lat, np.repeat([level, level + 100], 4))
+        shape = (int(np.ptp(t) * kind.prf), int(np.ptp(r) / kind.dr))
+        radar = RadarGrid(orb, 0.0, kind.prf, float(r.min()) + 11.3 * k, kind.dr, shape, kind.tx_delay)
         radar.t0 = float(t.min() + radar._late(r.mean()))
         d = days if k else 0.0
-        img = draw_image(radar, ground, d, noise, seed + k)
+        extra, more = {}, {}
+        if mode == "SM":
+            img = draw_image(radar, ground, d, noise, seed + k)
+        else:
+            t_mid, r_mid, _ = ground_to_radar(orb, lon0, lat0, level)
+            centre = float(radar.pixel(t_mid, r_mid)[0][0]) + k * LATE_S * kind.prf
+            img, extra, bursts = draw_bursts(radar, ground, d, noise, seed + 100 * k, kind, centre)
+            more = {"swath": "IW1", "bursts": bursts}
         when = FIRST_DAY + dt.timedelta(days=round(d * 86400) / 86400)
-        name = "S1X_DEMO_IFG_REF" if k == 0 else f"S1X_DEMO_IFG_{d:g}D_BN{bn:g}"
+        name = demo_name(mode) if k == 0 else demo_name(mode, bn, d)
         slcs.append(SLC(img, {
-            "product": name, "mode": "SM", "polarisation": "hh", "wavelength_m": LAM, "prf_hz": PRF, "r_first_m": radar.r0,
-            "range_pixel_m": DR, "azimuth_pixel_m": 6800.0 / PRF, "azimuth_time_s": radar.t0, "incidence_deg": [35.0, 35.0],
-            "doppler_centroid_hz": [0.0, 0.0], "range_bandwidth_hz": BAND_RG, "looks": [1, 1], "orbit": pvt_to_meta(records),
-            "tx_delay_s": TX_DELAY, "start_time": when.isoformat(), "orbit_direction": "ASCENDING", "relative_orbit": None,
-            "demo_terrain": terrain.source, "aoi": {"name": aoi.name, "ring": [list(p) for p in aoi.ring]}}))
+            "product": name, "mode": mode, "polarisation": kind.pol, "wavelength_m": LAM, "prf_hz": kind.prf, "r_first_m": radar.r0,
+            "range_pixel_m": kind.dr, "azimuth_pixel_m": 6800.0 / kind.prf, "azimuth_time_s": radar.t0, "incidence_deg": [35.0, 35.0],
+            "doppler_centroid_hz": [0.0, 0.0], "range_bandwidth_hz": kind.band_rg, "looks": [1, 1], "orbit": pvt_to_meta(records),
+            "tx_delay_s": kind.tx_delay, "start_time": when.isoformat(), "orbit_direction": "ASCENDING", "relative_orbit": None,
+            "demo_terrain": terrain.source, "aoi": {"name": aoi.name, "ring": [list(p) for p in aoi.ring], "mean_height_m": level}, **more}, extra))
     return slcs[0], slcs[1], terrain, ground

@@ -4,6 +4,7 @@ import json
 
 import numpy as np
 import pytest
+from raw_echoes import write_raw
 
 from sarfocus import cli
 from sarfocus.catalog.geoid import geoid_height
@@ -108,7 +109,7 @@ def test_resampling_keeps_the_phase():
     wave = lambda p, q: np.exp(2j * np.pi * (f_az * p + f_rg * q))         # noqa: E731
     i, j = np.meshgrid(np.arange(40), np.arange(50), indexing="ij")
     p, q = 30.37 + i * 1.001, 25.81 + j + 0.002 * i
-    out = ig.resample(wave(n[:, None], n[None]).astype(np.complex64), p, q, 0.3)
+    out = ig.resample(wave(n[:, None], n[None]).astype(np.complex64), p, q, lambda i, j: 2 * np.pi * 0.3 * i)
     assert np.abs(out * np.conj(wave(p, q)) - 1).max() < 0.02
     assert not ig.resample(np.ones((50, 50), np.complex64), p + 500, q).any()       # outside: nothing
 
@@ -170,7 +171,7 @@ def test_no_coherence_no_fringes(pair):
 
 def test_clear_messages(pair):
     ref, sec, terrain, _ = pair
-    for change, words in (({"mode": "IW"}, "Stripmap"), ({"polarisation": "hv"}, "HV"), ({"relative_orbit": 12}, "relative orbit"),
+    for change, words in (({"mode": "WV"}, "WV"), ({"mode": "IW"}, "Focus it again"), ({"polarisation": "hv"}, "HV"), ({"relative_orbit": 12}, "relative orbit"),
                           ({"azimuth_time_s": sec.meta["azimuth_time_s"] + 5}, "ground in common")):
         a = SLC(ref.data, dict(ref.meta, relative_orbit=44)) if "relative_orbit" in change else ref
         with pytest.raises(ValueError, match=words):
@@ -209,43 +210,6 @@ def test_pairs_files_and_command(pair, tmp_path, monkeypatch, capsys):
     assert got["made"][0]["fringes"].startswith("/files/interferograms/") and len(got["made"][0]["captions"]) == 7
 
 
-def write_raw(folder, pvt, scat, t0, n_az, n_valid, r_near, fdc, seed):
-    """A Level-0 product: the echoes of `scat` = (distance, packet time, complex amplitude)."""
-    from sarfocus.demo import simulate_burst
-    from sarfocus.level0.constants import C_LIGHT, DELTA_T_SUPPL, F_REF
-    from sarfocus.level0.encode import build_packet, encode_fdbaq
-    from sarfocus.level0.packets import parse_headers
-    from sarfocus.level0.reader import replica_chirp
-    from sarfocus.stripmap.orbit import effective_velocity
-    from sarfocus.stripmap.simulate import _pvt_words
-    orb = Orbit.from_pvt(pvt)
-    pri = round(F_REF / 1900) / F_REF
-    rank = int((2 * r_near / C_LIGHT - DELTA_T_SUPPL) // pri)
-    kw = dict(pri_s=pri, swst_s=round((2 * r_near / C_LIGHT - DELTA_T_SUPPL - rank * pri) * F_REF) / F_REF, rank=rank,
-              txpl_s=round(8e-6 * F_REF) / F_REF, txprr_hz_per_s=59.4e6 / 8e-6, rgdec=4, polarisation=1, ecc=1)
-    h = parse_headers(np.frombuffer(build_packet(b"\0" * 8, 2, **kw), np.uint8), np.array([0]))
-    r_first, fs, rep = float(h["near_range_m"][0]), float(h["fs_hz"][0]), replica_chirp(h, 0)
-    n_valid += (n_valid + rep.size) % 2
-    t = t0 + np.arange(n_az) * pri
-    v = effective_velocity(orb, t[n_az // 2], np.linspace(r_first, r_first + n_valid * C_LIGHT / 2 / fs, 5)).v_eff_at
-    r, tz, amp = scat(orb, rank * pri)
-    # the simulator wants real amplitudes: the real and the imaginary parts, one after the other
-    raw = sum(k * simulate_burst((r, tz, part), t, r_first, fs, n_valid, rep, v, 0.0, fdc, seed=seed + i, noise=0.05)
-              for i, (k, part) in enumerate(((1, amp.real), (1j, amp.imag))))
-    raw *= 25 / np.std(raw)
-    folder.mkdir(parents=True)
-    with open(folder / "s1x-s3-raw-s-hh-test.dat", "wb") as f:
-        for i, line in enumerate(raw):
-            ud, nq, *_ = encode_fdbaq(line, brc=4)
-            pk = bytearray(build_packet(ud, nq, count=i, time_s=t[i], **kw))
-            if i % 64 == 0:
-                words = _pvt_words(t[i], orb.position(t[i])[0], orb.velocity(t[i])[0])
-            pk[26] = i % 64 + 1
-            pk[27:29] = int(words[i % 64]).to_bytes(2, "big")
-            f.write(bytes(pk))
-    return folder
-
-
 def test_from_the_raw_data(tmp_path):
     """The whole chain: raw echoes of two passes -> our focusing, twice -> interferogram. If the focusing damaged the phase
     or the position, it would show here."""
@@ -268,7 +232,7 @@ def test_from_the_raw_data(tmp_path):
     slcs = []
     for k, p in enumerate(passes):
         mid = t0 + (p["t"][0] - pvt["t"][0])
-        safe = write_raw(tmp_path / f"S1X_P{k}.SAFE", p, scat, mid - 0.7 + 0.013 * k, 2700, 700, r0 + 60 * k, 60.0 - 25 * k, k)
+        safe = write_raw(tmp_path / f"S1X_P{k}.SAFE", p, scat, [mid - 0.7 + 0.013 * k], 2700, 700, r0 + 60 * k, 60.0 - 25 * k, k)
         slcs.append(focus_product(safe, count=2700, plots=False)["hh"])
     f = ig.make_interferogram(*slcs, terrain)
     assert f.baseline["bn"] == pytest.approx(200, abs=2)
