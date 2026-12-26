@@ -383,11 +383,13 @@ class App:
     @staticmethod
     def captions(figures):
         from ..pipeline import caption
-        return {f: caption(f.rsplit("/", 1)[1]) for f in figures}
+        return {f: caption(f.rsplit("/", 1)[1].split("?")[0]) for f in figures}
 
     def figures(self, safe_name):
+        """Addresses of the figures, each with the time of its file (?v=...): focusing again writes
+        the same file names, and a browser shows the old picture if the address does not change."""
         d = self.ws.outputs / safe_name.removesuffix(".SAFE") / "figures"
-        return [f"/files/{f.relative_to(self.ws.outputs).as_posix()}" for f in sorted(d.glob("*.png"))] \
+        return [f"/files/{f.relative_to(self.ws.outputs).as_posix()}?v={f.stat().st_mtime_ns}" for f in sorted(d.glob("*.png"))] \
             if d.exists() else []
 
     def viewers(self, safe_name):
