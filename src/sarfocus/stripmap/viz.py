@@ -1,7 +1,7 @@
 """Plots for every step of real-data focusing.
 
 Conventions (same as the rest of the project): amplitude in grey dB, phase
-with the cyclic 'twilight' map, one accent colour for curves.
+with jet (colors.py), one accent colour for curves.
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import numpy as np
 import matplotlib.pyplot as plt
 
+from ..colors import PHASE_CMAP
 from ..level0.constants import C_LIGHT
 from .orbit import ecef_to_geodetic
 
@@ -166,7 +167,7 @@ def plot_target_journey(crops: dict, rcm_curve, crop_info):
     z_ext = crop_info["zoom_extent"]
     show_power(ax[4], np.abs(crops["slc_zoom"]) ** 2, z_ext,
                "Focused (zoom, ~square on the ground):\na bright point and its sidelobes", lo=5)
-    im = ax[5].imshow(np.angle(crops["slc_zoom"]), cmap="twilight", vmin=-np.pi, vmax=np.pi, extent=z_ext,
+    im = ax[5].imshow(np.angle(crops["slc_zoom"]), cmap=PHASE_CMAP, vmin=-np.pi, vmax=np.pi, extent=z_ext,
                       aspect="auto", interpolation="nearest")
     ax[5].set_title("Focused: phase (random on clutter,\nsmooth around the point)")
     fig.colorbar(im, ax=ax[5], label="rad")
@@ -193,7 +194,7 @@ def plot_slc(ql_amp: np.ndarray, extent_km, phase_crop, crop_extent, title):
                aspect="equal")
     ax.set(xlabel="ground range [km]", ylabel="azimuth [km]")
     ax2 = fig.add_subplot(gs[1])
-    im = ax2.imshow(np.angle(phase_crop), cmap="twilight", vmin=-np.pi, vmax=np.pi, extent=crop_extent,
+    im = ax2.imshow(np.angle(phase_crop), cmap=PHASE_CMAP, vmin=-np.pi, vmax=np.pi, extent=crop_extent,
                     aspect="auto", interpolation="nearest")
     ax2.set(title="Phase, full resolution crop\n(speckle: random from pixel to pixel)",
             xlabel="slant range [km]", ylabel="azimuth time [s]")

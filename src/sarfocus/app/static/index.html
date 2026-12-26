@@ -241,11 +241,12 @@
     <h2>Already made</h2>
     <div id="made"></div>
     <h2>Try it without any product</h2>
-    <div class="hint">Two passes simulated from the real relief. The highest summit rises by 5 cm in between (invented): find it. Then change Bn and Bt.</div>
+    <div class="hint">Two passes simulated from the real relief. The highest summit rises by 5 cm in between (invented): find it. Then change Bn, Bt, and the air: ΔN is the change of its refractive index at sea level, in millionths (empty: 25 over Briançon, 0 over Ischia).</div>
     <div class="row"><select id="d-mode"><option value="sm">Stripmap (SM), Ischia</option><option value="iw">IW, Briançon: 3 bursts</option></select></div>
     <div class="row">
       <div><label>Bn (m)</label><input id="d-bn" type="number" value="150" step="50"></div>
       <div><label>Bt (days)</label><input id="d-days" type="number" value="12" min="1" step="1"></div>
+      <div><label>ΔN (air)</label><input id="d-dn" type="number" placeholder="auto" step="5"></div>
       <button id="d-go">▶ Simulate</button>
     </div>
   </div>
@@ -831,7 +832,7 @@ async function runIfg(path, body) {
     }, ['ijob', 'ilog']);
   } catch (e) { lock(false); toast(e.message); }
 }
-$('d-go').onclick = () => runIfg('/api/ifg_demo', { bn: $('d-bn').value, days: $('d-days').value, mode: $('d-mode').value });
+$('d-go').onclick = () => runIfg('/api/ifg_demo', { bn: $('d-bn').value, days: $('d-days').value, mode: $('d-mode').value, dn: $('d-dn').value });
 
 function drawMade() {
   const d = $('made'); d.innerHTML = ifg.made.length ? '' : '<div class="hint">Nothing yet.</div>';

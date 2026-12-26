@@ -5,11 +5,12 @@ from __future__ import annotations
 import numpy as np
 import matplotlib.pyplot as plt
 
+from ..colors import PHASE_CMAP
 from ..stripmap.viz import BLUE, GREY, ORANGE, show_power
 from . import match
 
 GRADES = {"ok": ("#1a7f37", "✓"), "watch": ("#9a6700", "~"), "bad": ("#cf222e", "✗")}
-PHASE = dict(cmap="twilight", vmin=-np.pi, vmax=np.pi, interpolation="nearest")
+PHASE = dict(cmap=PHASE_CMAP, vmin=-np.pi, vmax=np.pi, interpolation="nearest")
 
 
 def _ground_aspect(meta) -> float:
@@ -130,7 +131,7 @@ def plot_speckle(ours, esa, m, c, fdc, trend, meta, size: int = 72):
     ax[1, 1].set_title("ESA's, phase: ...but it is the same noise")
     ax[1, 2].imshow(np.angle(x * np.conj(y)), extent=ext, aspect="auto", **PH)
     ax[1, 2].set_title("The difference")
-    fig.colorbar(plt.cm.ScalarMappable(plt.Normalize(-np.pi, np.pi), "twilight"), ax=ax[1, 2], label="rad (dark pixels are faded)")
+    fig.colorbar(plt.cm.ScalarMappable(plt.Normalize(-np.pi, np.pi), PHASE_CMAP), ax=ax[1, 2], label="rad (dark pixels are faded)")
     fig.suptitle(f"Down to the single pixel ({size} x {size}; constant phase of {trend['constant_rad']:+.2f} rad removed)")
     return fig
 

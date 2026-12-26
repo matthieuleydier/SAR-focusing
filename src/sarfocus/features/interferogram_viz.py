@@ -1,15 +1,16 @@
-"""Figures of the interferogram: one question per figure. Phase always in `twilight`, one colour cycle = one fringe."""
+"""Figures of the interferogram: one question per figure. Phase always in jet (colors.py), one colour cycle = one fringe."""
 
 from __future__ import annotations
 
 import matplotlib.pyplot as plt
 import numpy as np
 
+from ..colors import PHASE_CMAP
 from ..stripmap.viz import BLUE, GREY, ORANGE
 from .interferogram import Interferogram
 
 GREEN = "#187a3d"
-PHASE = dict(cmap="twilight", vmin=-np.pi, vmax=np.pi, interpolation="nearest")
+PHASE = dict(cmap=PHASE_CMAP, vmin=-np.pi, vmax=np.pi, interpolation="nearest")
 
 
 def _thin(x, size: int = 1000):
@@ -34,7 +35,7 @@ def _panels(ifg: Interferogram, n: int, width: float = 16.0, **kw):
 
 def _phase_bar(fig, im, ax, label="phase [rad]", **kw):
     b = fig.colorbar(im, ax=ax, ticks=[-np.pi, 0, np.pi], label=label, **{"shrink": 0.7, "pad": 0.01, **kw})
-    b.ax.set_yticklabels(["-π", "0", "π"])
+    b.set_ticklabels(["-π", "0", "π"])
     return b
 
 
@@ -276,7 +277,7 @@ def blend(z, power, coherence, limit: float = 0.0) -> np.ndarray:
     ok = np.isfinite(power) & (power > 0)
     lo, hi = np.percentile(d[ok], [2, 99]) if ok.any() else (0, 1)
     g = np.clip((d - lo) / max(hi - lo, 1e-6), 0, 1)[..., None]
-    rgb = plt.get_cmap("twilight")((np.angle(np.nan_to_num(z)) / (2 * np.pi)) + 0.5)[..., :3]
+    rgb = plt.get_cmap(PHASE_CMAP)((np.angle(np.nan_to_num(z)) / (2 * np.pi)) + 0.5)[..., :3]
     out = np.where((coherence > limit)[..., None], rgb * (0.45 + 0.55 * g), g * 0.8)
     return np.where(ok[..., None], out, 1.0)
 
@@ -310,7 +311,7 @@ def plot_result(ifg: Interferogram, on_map=None, limit: float = 0.35):
             a.imshow(rgb, interpolation="nearest", extent=[-0.5, coh.shape[1] - 0.5, coh.shape[0] - 0.5, -0.5])
             _frame(a, g, s)
             a.set_title(t, fontsize=12)
-    im = plt.cm.ScalarMappable(plt.Normalize(-np.pi, np.pi), "twilight")
+    im = plt.cm.ScalarMappable(plt.Normalize(-np.pi, np.pi), PHASE_CMAP)
     _phase_bar(fig, im, ax)
     fig.suptitle(f"{_days(ifg)}:  Bn {b['bn']:+.0f} m, Bt {b['bt_days']:+.0f} days.  Brightness = amplitude, grey = coherence under {limit:g}", fontsize=12)
     return fig

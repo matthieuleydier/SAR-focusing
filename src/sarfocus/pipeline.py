@@ -20,6 +20,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
+from .colors import PHASE_CMAP  # noqa: E402
 from .level0 import Level0File, Level0Product, RawEchoes, range_compress_with_replica, replica_chirp  # noqa: E402
 from .level0.bursts import select_bursts  # noqa: E402
 from .level0.constants import C_LIGHT, FC  # noqa: E402
@@ -560,7 +561,7 @@ def interfere_products(ref, sec, out_dir, height: float | None = None, plots: bo
     """Two focused images of the same place (SLC, or path of their .npz) -> their interferogram.
     Writes in out_dir: index.html (the viewer), ifg.npz, fringes.png, ifg.json, and with plots=True figures/ifg_*.png.
     `height`: same height everywhere, no terrain download."""
-    from .features import interferogram, interferogram_export, interferogram_viz
+    from .features import atmosphere, atmosphere_viz, interferogram, interferogram_export, interferogram_viz
     from .mapping import map_bounds, terrain_for_map
     clock = _Clock()
     ref, sec = (s if isinstance(s, SLC) else SLC.load(s) for s in (ref, sec))
@@ -575,7 +576,12 @@ def interfere_products(ref, sec, out_dir, height: float | None = None, plots: bo
     terrain = terrain or terrain_for_map(map_bounds(grids[0]), height)
     clock(f"terrain {terrain.source}, {terrain.height.min():.0f} to {terrain.height.max():.0f} m above the sea")
     ifg = interferogram.make_interferogram(ref, sec, terrain, keep_ramp=keep_ramp, grids=grids, say=clock)
-    mapped = interferogram_export.on_the_map(ifg, grids[0], terrain)
+    trend = atmosphere.fit_height_trend(ifg, say=clock)
+    corrected = None
+    if trend:
+        corrected = interferogram.goldstein(atmosphere.without_trend(ifg, trend, keep_ramp), ifg.coherence)
+        ifg.meta["atmosphere"] = trend.to_dict()
+    mapped = interferogram_export.on_the_map(ifg, grids[0], terrain, corrected)
     if plots:
         _save(interferogram_viz.plot_baselines(ifg), fig / "ifg_1_baselines.png")
         _save(interferogram_viz.plot_coregistration(ifg), fig / "ifg_2_coregistration.png")
@@ -586,15 +592,19 @@ def interfere_products(ref, sec, out_dir, height: float | None = None, plots: bo
         _save(interferogram_viz.plot_relief(ifg), fig / "ifg_5_relief.png")
         _save(interferogram_viz.plot_coherence(ifg), fig / "ifg_6_coherence.png")
         _save(interferogram_viz.plot_result(ifg, mapped), fig / "ifg_7_result.png")
+        if trend:
+            _save(atmosphere_viz.plot_altitude(ifg, trend, corrected), fig / "ifg_8_altitude.png")
+            _save(atmosphere_viz.plot_refraction(ifg, trend), fig / "ifg_9_refraction.png")
         clock(f"figures in {fig}")
-    page = interferogram_export.export(ifg, out_dir, mapped)
+    page = interferogram_export.export(ifg, out_dir, mapped, corrected)
     clock(f"done, to open in a browser: {page}")
     return ifg
 
 
-def run_ifg_demo(ws, bn: float = 150.0, days: float = 12.0, plots: bool = True, mode: str = "sm") -> Path:
+def run_ifg_demo(ws, bn: float = 150.0, days: float = 12.0, plots: bool = True, mode: str = "sm", dn: float | None = None) -> Path:
     """`sarfocus ifg --demo`: two passes over Ischia (Stripmap) or Briancon (IW), simulated from the terrain. The first image is
-    always the same, so several demos can be compared (other Bn, other Bt). Returns the folder of the interferogram."""
+    always the same, so several demos can be compared (other Bn, other Bt). dn: change of the refractivity of the air at sea level (atmosphere.py);
+    None: 25 with some turbulence in the mountains of Briancon, no atmosphere over Ischia. Returns the folder of the interferogram."""
     from .features.pair_demo import BRIANCON, ISCHIA, demo_name, demo_terrain, simulate_pair
     mode = mode.upper()
     if mode not in ("SM", "IW"):
@@ -606,7 +616,10 @@ def run_ifg_demo(ws, bn: float = 150.0, days: float = 12.0, plots: bool = True, 
     if first is not None and first.meta.get("demo_terrain") != terrain.source:
         first = None                                 # made with (or without) the internet, unlike today
     log.info(f"simulating two {mode} passes over {aoi.name.split()[0]}, {bn:g} m and {days:g} days apart (about half a minute)...")
-    ref, sec, terrain, _ = simulate_pair(bn, days, terrain=terrain, first=first, mode=mode)
+    dn = (25.0 if mode == "IW" else 0.0) if dn is None else dn
+    if dn:
+        log.info(f"with an atmosphere: on the second day, N is {dn:+g} higher at sea level, less and less with height, plus 3 mm of turbulence")
+    ref, sec, terrain, _ = simulate_pair(bn, days, terrain=terrain, first=first, mode=mode, dn=dn, rough=0.003 if dn else 0.0)
     if first is None:
         ref.save(ref_path)
     path = sec.save(ws.outputs / sec.meta["product"] / f"slc_{key}.npz")
@@ -683,6 +696,8 @@ CAPTIONS = [
     ("ifg_5", "Interferogram, 5: are the fringes really the relief?"),
     ("ifg_6", "Interferogram, 6: where can the phase be trusted?"),
     ("ifg_7", "Interferogram, 7: the result, north up"),
+    ("ifg_8", "Atmosphere, 1: does the phase follow the altitude? Before and after"),
+    ("ifg_9", "Atmosphere, 2: how the refractive index changed with height"),
     ("compare_0", "Our image against ESA's: every test at a glance"),
     ("compare_1", "Against ESA's: is every pixel in the right place?"),
     ("compare_2", "Against ESA's: coherence and phase difference"),
@@ -715,7 +730,7 @@ def plot_slc_file(slc: SLC, path, looks=None):
               xlabel="range pixel", ylabel="azimuth line")
     c0, c1 = slc.shape[0] // 2, slc.shape[1] // 2
     crop = slc.data[max(0, c0 - 150):c0 + 150, max(0, c1 - 150):c1 + 150]
-    im = ax[1].imshow(np.angle(crop), cmap="twilight", vmin=-np.pi, vmax=np.pi, interpolation="nearest")
+    im = ax[1].imshow(np.angle(crop), cmap=PHASE_CMAP, vmin=-np.pi, vmax=np.pi, interpolation="nearest")
     ax[1].set(title="phase of a 300 x 300 crop (full resolution)\nlooks random: speckle, see interferograms next")
     f.colorbar(im, ax=ax[1], shrink=0.6, label="rad")
     _save(f, path)

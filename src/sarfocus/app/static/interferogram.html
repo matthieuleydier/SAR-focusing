@@ -48,7 +48,7 @@
   <label>hide where coherence &lt; <b id="lim-v"></b><input id="lim" type="range" min="0" max="0.95" step="0.05" value="0.3"></label>
   <label><input id="shade" type="checkbox" checked>brightness = amplitude</label>
   <label>compare with <select id="other"></select></label>
-  <label>colours <select id="lut"><option value="twilight">twilight</option><option value="hsv">rainbow</option></select></label>
+  <label>colours <select id="lut"><option value="jet">jet</option><option value="hsv">rainbow</option></select></label>
   <button id="fit">Whole image</button>
 </footer>
 <script>
@@ -62,8 +62,12 @@ const STEPS = [
   ['residual', '3 · Relief removed', `The relief computed from the terrain model is subtracted. What is left: movement (one fringe = ${HALF.toFixed(1)} cm), atmosphere, errors, noise.`],
   ['filtered', '4 · Filtered', 'The same, smoothed where it is clean (Goldstein). Read this one, together with the coherence.'],
   ['coherence', 'Coherence', 'Where to trust the phase. White: the ground did not change. Black: noise (water, plants, ploughed fields).']];
-const PHASE = new Set(['raw', 'flattened', 'residual', 'filtered']);
-const s = { step: 'filtered', other: '', geo: I.views.map ? 'map' : 'radar', lim: 0.3, shade: true, lut: 'twilight', cut: 0.5 };
+const air = I.atmosphere;
+if (air) STEPS.splice(5, 0, ['corrected', '5 · Altitude trend removed', `Air slows the wave, and a summit has less air above it than a valley. ` +
+  `The phase changed by ${(1000 * air.slope).toFixed(1)} rad per 1000 m of altitude: refractive index ${air.dn < 0 ? '−' : '+'}${Math.abs(air.dn).toFixed(1)} ± ${air.dn_error.toFixed(1)} millionths between the two dates. ` +
+  (air.clear ? 'Subtracted here. Left: turbulence, movement, errors.' : `But the altitude explains only ${Math.round(100 * air.explained)} % of the phase, or the slope is within its uncertainty: NOT reliable, prefer step 4.`)]);
+const PHASE = new Set(['raw', 'flattened', 'residual', 'filtered', 'corrected']);
+const s = { step: 'filtered', other: '', geo: I.views.map ? 'map' : 'radar', lim: 0.3, shade: true, lut: 'jet', cut: 0.5 };
 const px = {};                                             // geometry -> layer -> Uint8Array
 let view = null, pics = {};                                // {k: screen pixels per image pixel, x, y: position of its corner}
 
@@ -180,7 +184,7 @@ function read(e) {
   if (x < 0 || y < 0 || x >= V.nx || y >= V.ny || P.amplitude[i] === 255) return $('read').textContent = 'outside of the image';
   const coh = P.coherence[i] / 254, h = V.h0 + P.height[i] / 254 * (V.h1 - V.h0), k = PHASE.has(s.step) ? s.step : 'filtered', turn = P[k][i] / 254 - 0.5;
   $('read').textContent = `terrain ${h.toFixed(0)} m · coherence ${coh.toFixed(2)} · phase ${sign(turn, 2)} turn` +
-    (coh < 0.3 ? ' (noise)' : k === 'residual' || k === 'filtered' ? ` = ${sign(-turn * HALF, 1)} cm towards the satellite, if it is a movement` : '');
+    (coh < 0.3 ? ' (noise)' : k === 'residual' || k === 'filtered' || k === 'corrected' ? ` = ${sign(-turn * HALF, 1)} cm towards the satellite, if it is a movement` : '');
 }
 new ResizeObserver(() => view ? draw() : fit()).observe(canvas);
 refresh(true);
