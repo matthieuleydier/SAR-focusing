@@ -2,7 +2,7 @@
 
 Context for any AI assistant (or person) starting to work on this repository.
 The [README](README.md) says how to *use* sarfocus; this file says why it is the way it is, how to
-change it, and what is proven or not. State of the project: **2026-12-26** (interferograms, SM then IW).
+change it, and what is proven or not. State of the project: **2026-12-29** (ships on a simulated sea).
 
 ## The goal
 
@@ -28,6 +28,7 @@ uv sync --extra fast                       # environment; `fast` = numba, needed
 uv run sarfocus demo --mode sm             # whole chain on a synthetic product (also iw, ew, wv)
 uv run sarfocus map --demo                 # geocoding on a simulated island (downloads terrain tiles)
 uv run sarfocus ifg --demo                 # interferogram of two simulated passes over Ischia (--mode iw: Briancon)
+uv run sarfocus ships --demo               # ships on a simulated sea (CFAR)
 uv run sarfocus compare --demo             # comparison with ESA, on a synthetic pair
 uv run sarfocus <command> --help
 
@@ -35,7 +36,7 @@ uv run pytest tests/test_stripmap.py       # one file: do this while working
 uv run pytest                              # everything: about 4-5 minutes on 4 cores
 ```
 
-- Seven test files take 45 s or more each (`test_modes`, `test_aoi_focus`, `test_validate`, `test_mapping`, `test_interferogram`, `test_ifg_iw`, `test_atmosphere`); the other nine take
+- Seven test files take 45 s or more each (`test_modes`, `test_aoi_focus`, `test_validate`, `test_mapping`, `test_interferogram`, `test_ifg_iw`, `test_atmosphere`); the other ten take
   under 30 s each. Several files can run at the same time in separate processes.
 - `test_level0_crosscheck.py` is skipped unless you add its group: `uv sync --extra fast --group crosscheck`.
 - There is no CI and no linter configured: running the tests before a pull request is up to you.
@@ -53,7 +54,7 @@ The README has the [full layout](README.md#layout). To find your way:
 - Computation and figures are separate: `*viz.py` files only draw.
 - `features/strips.py` cuts an image into bursts for the interferograms (one strip in Stripmap). Any resampling of an IW or EW image must go
   through it: the Doppler runs with time and has to be removed first.
-- `features/` is what we do with `SLC` objects: interferograms and coherence today, calibration and segmentation later.
+- `features/` is what we do with `SLC` objects: interferograms, coherence and ships today, calibration and segmentation later.
 
 ## Decisions already made
 
@@ -72,6 +73,7 @@ The README has the [full layout](README.md#layout). To find your way:
 | Interferograms have their own screen in the app | The map must not be overloaded (asked by the owner). One step at a time, one interferogram at most on the map |
 | Air: only the part that follows the altitude, on one pair | Chosen by the owner before a weather model or a stack of 15-20 images. The step 4 image stays available: a movement can look the same |
 | Air: neighbours are compared, the phase is never unwrapped along the line | One line through the whole image failed on the first real pair: turbulence over several turns, and an "explained variance" that was high by construction |
+| Ships: ratio to the sea around (CFAR), no calibration first | A ratio does not depend on the unit. Speckle x waves (K distribution): speckle alone gives ~40 times too many false alarms |
 | Known fringes (sea, relief) removed *before* averaging | Otherwise steep slopes look incoherent. `raw()` and `flattened()` put them back |
 
 ## Conventions that are easy to break
@@ -110,6 +112,7 @@ The README has the [full layout](README.md#layout). To find your way:
 | Interferograms | Tested on simulated pairs, one of them from raw data through our focusing: the tests accept 0.15 rad of mean error at most, 0.35 rad of spread. **No real pair yet** |
 | Interferograms, IW | Tested on simulated pairs: drawn over Briancon, and 3 short IW1 bursts from raw data through our focusing (0.02 rad of slow error at full coherence). One real pair ran on 2026-12-26 (Briancon, S1A 2023-07-20 / 08-01, VV IW1): coherence 0.48, seam corrected to 0.02 rad; not compared with another processor. EW: same code, never tested |
 | Air, phase against altitude | Simulated air: the profile of refractive index comes back within its uncertainty (bootstrap x 2, factor from simulations). The real Briancon pair gives a clear trend; not confirmed by a weather model. A rising summit imitates it (`clear` is a rule of thumb) |
+| Ships | Tested on a simulated sea only, whose waves follow the law the detector supposes: the false alarm rate is right within a factor ~2. **No real image yet**: land is not masked |
 | Instrument delay | From ESA's annotations for S1A, S1B, S1C; a guess for S1D |
 
 Known simplifications: no secondary range compression, no antenna pattern or radiometric calibration, one velocity
@@ -138,6 +141,7 @@ with the numbers above.
 2. Amplitude: calibration, speckle reduction, HH/HV colours, changes between two dates.
 3. Interferograms: the simulated pairs work (SM, IW); next, a real IW pair over Briancon (the owner has the images), then the rest of the atmosphere (weather model, or a stack), phase unwrapping and merging the
    IW sub-swaths.
-4. Segmentation (water, city, vegetation) from amplitude and coherence.
+4. Ships (the owner's goal since 2026-12-29): simulated sea done; proposed next: land mask and position on the map, a real IW VV+VH scene, check with AIS.
+5. Segmentation (water, city, vegetation) from amplitude and coherence.
 
 This order is a proposal, not a decision: ask before starting a new step. Validating IW against ESA is also open.
