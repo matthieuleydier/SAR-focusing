@@ -2,7 +2,7 @@
 
 Context for any AI assistant (or person) starting to work on this repository.
 The [README](README.md) says how to *use* sarfocus; this file says why it is the way it is, how to
-change it, and what is proven or not. State of the project: **2026-12-30** (ships: simulated sea, land mask, positions).
+change it, and what is proven or not. State of the project: **2026-12-30** (ships: land mask, positions, IW).
 
 ## The goal
 
@@ -36,7 +36,7 @@ uv run pytest tests/test_stripmap.py       # one file: do this while working
 uv run pytest                              # everything: about 4-5 minutes on 4 cores
 ```
 
-- Seven test files take 45 s or more each (`test_modes`, `test_aoi_focus`, `test_validate`, `test_mapping`, `test_interferogram`, `test_ifg_iw`, `test_atmosphere`); the other eleven take
+- Eight test files take 45 s or more each (`test_coast`, `test_modes`, `test_aoi_focus`, `test_validate`, `test_mapping`, `test_interferogram`, `test_ifg_iw`, `test_atmosphere`); the other ten take
   under 30 s each. Several files can run at the same time in separate processes.
 - `test_level0_crosscheck.py` is skipped unless you add its group: `uv sync --extra fast --group crosscheck`.
 - There is no CI and no linter configured: running the tests before a pull request is up to you.
@@ -75,6 +75,7 @@ The README has the [full layout](README.md#layout). To find your way:
 | Air: neighbours are compared, the phase is never unwrapped along the line | One line through the whole image failed on the first real pair: turbulence over several turns, and an "explained variance" that was high by construction |
 | Ships: ratio to the sea around (CFAR), no calibration first | A ratio does not depend on the unit. Speckle x waves (K distribution): speckle alone gives ~40 times too many false alarms |
 | Ships: land masked in radar geometry, with its height | A cliff is drawn over the sea, towards the radar: the coastline of a map would leave it unmasked |
+| Ships in IW: average columns, never lines | The Doppler runs with time inside a burst; the correlation between two lines would need a deramp, between two columns not |
 | Known fringes (sea, relief) removed *before* averaging | Otherwise steep slopes look incoherent. `raw()` and `flattened()` put them back |
 
 ## Conventions that are easy to break
@@ -113,7 +114,7 @@ The README has the [full layout](README.md#layout). To find your way:
 | Interferograms | Tested on simulated pairs, one of them from raw data through our focusing: the tests accept 0.15 rad of mean error at most, 0.35 rad of spread. **No real pair yet** |
 | Interferograms, IW | Tested on simulated pairs: drawn over Briancon, and 3 short IW1 bursts from raw data through our focusing (0.02 rad of slow error at full coherence). One real pair ran on 2026-12-26 (Briancon, S1A 2023-07-20 / 08-01, VV IW1): coherence 0.48, seam corrected to 0.02 rad; not compared with another processor. EW: same code, never tested |
 | Air, phase against altitude | Simulated air: the profile of refractive index comes back within its uncertainty (bootstrap x 2, factor from simulations). The real Briancon pair gives a clear trend; not confirmed by a weather model. A rising summit imitates it (`clear` is a rule of thumb) |
-| Ships | Tested on simulated images only. The waves follow the law the detector supposes: the false alarm rate is right within a factor ~2. Land mask and positions: tested on an island. **No real image yet**: look at `ships_4_tail.png` first (does the law fit the sea?). Stripmap only |
+| Ships | Tested on simulated images only. The waves follow the law the detector supposes: the false alarm rate is right within a factor ~2. Land mask and positions: tested on an island. IW: five ships from simulated raw echoes through our focusing, within 12 m; sub-swaths merged; ghosts flagged from the formula. **No real image yet**: look at `ships_4_tail.png` first (does the law fit the sea?). EW never tested |
 | Instrument delay | From ESA's annotations for S1A, S1B, S1C; a guess for S1D |
 
 Known simplifications: no secondary range compression, no antenna pattern or radiometric calibration, one velocity
@@ -142,7 +143,7 @@ with the numbers above.
 2. Amplitude: calibration, speckle reduction, HH/HV colours, changes between two dates.
 3. Interferograms: the simulated pairs work (SM, IW); next, a real IW pair over Briancon (the owner has the images), then the rest of the atmosphere (weather model, or a stack), phase unwrapping and merging the
    IW sub-swaths.
-4. Ships (the owner's goal since 2026-12-29): simulated sea, land mask and positions done; proposed next: a real image, then a real IW VV+VH scene (its running Doppler biases `look_weights`: deramp first), check with AIS.
+4. Ships (the owner's goal since 2026-12-29): simulated sea, land mask and positions done; IW from simulated echoes done; next: a real IW scene over the Strait of Hormuz (asked by the owner), then a check with AIS.
 5. Segmentation (water, city, vegetation) from amplitude and coherence.
 
 This order is a proposal, not a decision: ask before starting a new step. Validating IW against ESA is also open.

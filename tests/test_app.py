@@ -229,3 +229,30 @@ def test_a_figure_drawn_again_gets_a_new_address(server, tmp_path):
         seen.append(url)
     assert seen[0] != seen[1]
     assert json.loads(call(base + "/api/figures?product=P")[1])["figures"] == [seen[1]]      # unchanged file: same address
+
+
+def test_ships_of_a_focused_image(server, tmp_path, monkeypatch):
+    """The button needs a focused image, then gives the ships with their pictures."""
+    import time
+    from sarfocus import mapping
+    from sarfocus.features.ships_demo import simulate_coast
+    from sarfocus.mapping_demo import ISCHIA, island_terrain
+    base, _ = server
+    name = "S1C_S1_RAW__0SDH_TEST"
+    (tmp_path / "data" / f"{name}.SAFE").mkdir(parents=True)
+    code, r = call(base + "/api/ships", {"product": name})
+    assert code == 404 and b"focus" in r
+    slc, terrain, _ = simulate_coast(island_terrain(ISCHIA))
+    slc.save(tmp_path / "outputs" / name / "slc_hh.npz")
+    monkeypatch.setattr(mapping, "map_bounds", lambda radar, t=None: ISCHIA.bounds)
+    monkeypatch.setattr(mapping, "terrain_for_map", lambda bounds, height=None: terrain)
+    job = json.loads(call(base + "/api/ships", {"product": name})[1])
+    for _ in range(120):
+        j = json.loads(call(base + f"/api/jobs/{job['id']}")[1])
+        if j["state"] != "running":
+            break
+        time.sleep(0.5)
+    assert j["state"] == "done", j["log"][-5:]
+    s = j["result"]["ships"]
+    assert len(s["ships"]["features"]) >= 5 and s["chips"]["1"] and any("ships_8" in f for f in j["result"]["figures"])
+    assert json.loads(call(base + f"/api/figures?product={name}.SAFE")[1])["ships"]["version"] == s["version"]

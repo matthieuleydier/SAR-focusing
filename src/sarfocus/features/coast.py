@@ -19,7 +19,14 @@ What is NOT solved:
   thrown away for this reason, but small bright pieces stay. `to_land_m` tells which ships are close to the mask: doubt them first.
 - A moving ship is shifted along the track by (R / V) x its speed towards the radar: 10 knots -> up to ~600 m. Not corrected: one image does
   not give this speed.
-- Echoes of bright land can come back as ghosts on the sea, a few km away along the track (azimuth ambiguities). Not removed.
+- Bright land can come back as ghosts on the sea, like the ships below. Not flagged.
+
+**Ghosts of ships.** The radar measures the Doppler only modulo the pulse rate (PRF). The weak echoes from the side of the beam are taken for
+another Doppler, so a very bright ship appears a second time, about 25 dB weaker, before and after its place along the track:
+
+    shift = PRF / ka   (ka = 2 V^2 / (lambda R), the Doppler rate)          IW: ~0.8 s = ~5 km
+
+`find_ghosts` looks for these copies. They are flagged, not removed: a small boat can really be there.
 """
 
 from __future__ import annotations
@@ -69,6 +76,9 @@ def land_mask(slc, terrain: Terrain, radar: RadarGrid | None = None, margin_m: f
     if terrain.height.size == 1:
         raise ValueError("the land can't be masked without the terrain (no internet?)")
     radar = radar or RadarGrid.from_slc(slc)
+    # a very large image has a coarser terrain: the margin can't be thinner than its pixels
+    lat = np.degrees(np.arctan(np.sinh(np.pi * (1 - 2 * (terrain.y0 + terrain.height.shape[0] / 2) / (TERRAIN_TILE * 2**terrain.zoom)))))
+    margin_m = max(margin_m, 40_075_017 * np.cos(np.radians(lat)) / (TERRAIN_TILE * 2**terrain.zoom))
     pixel = ground_pixel(slc)
     step = tuple(max(1, round(BLOCK_M / p)) for p in pixel)
     shape = tuple(-(-n // s) for n, s in zip(slc.shape, step))
@@ -105,3 +115,35 @@ def locate(radar: RadarGrid, row: float, col: float) -> tuple[float, float]:
 def split_too_large(ships):
     """(what can be a ship, what is too long to be one: land that the terrain model does not know)"""
     return [s for s in ships if s.length_m <= MAX_SHIP_M], [s for s in ships if s.length_m > MAX_SHIP_M]
+
+
+def find_ghosts(ships, meta: dict, along_m: float = 200.0, across_m: float = 300.0, weaker_db: float = 15.0) -> list[int | None]:
+    """For each ship: the index of the much brighter one of which it may be the ghost, or None. The tolerance is wide, above all
+    across the track: the copy is focused with the curve of another Doppler, so it is smeared and a little displaced."""
+    if not ships:
+        return []
+    row, col, db = (np.array([getattr(s, k) for s in ships]) for k in ("row", "col", "contrast_db"))
+    v, r = float(np.mean(meta["v_eff_m_s"])), meta["r_first_m"] + col * meta["range_pixel_m"]
+    prf = meta.get("pulse_prf_hz", meta["prf_hz"])                             # IW, EW: prf_hz is the rate of the lines, not of the pulses
+    shift = prf * meta["wavelength_m"] * r / (2 * v**2) * meta["prf_hz"]       # in lines
+    across = meta["range_pixel_m"] / np.sin(np.radians(np.mean(meta["incidence_deg"])))
+    out = []
+    for k in range(len(ships)):
+        far = np.abs(np.abs(row - row[k]) - shift) * meta["azimuth_pixel_m"]
+        ok = np.flatnonzero((far < along_m) & (np.abs(col - col[k]) * across < across_m) & (db > db[k] + weaker_db))
+        out.append(int(ok[np.argmax(db[ok])]) if ok.size else None)
+    return out
+
+
+def seen_twice(ships, positions) -> list[bool]:
+    """Two sub-swaths overlap by ~2 km: True for the weaker copy of a ship seen in both. ships: one list with those of all the sub-swaths."""
+    out = [False] * len(ships)
+    for i in sorted(range(len(ships)), key=lambda k: -ships[k].contrast_db):
+        if out[i]:
+            continue
+        lon, lat = positions[i]
+        for j in range(len(ships)):
+            if j != i and not out[j] and ships[j].contrast_db <= ships[i].contrast_db:
+                x, y = (positions[j][0] - lon) * 111_300 * np.cos(np.radians(lat)), (positions[j][1] - lat) * 111_200
+                out[j] = bool(np.hypot(x, y) < 50 + ships[i].length_m / 2)
+    return out

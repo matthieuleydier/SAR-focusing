@@ -295,7 +295,7 @@ def plot_land(d: Detection, mask, ships, naive=None):
     return fig
 
 
-def plot_map(g, positions, to_land, truth=None):
+def plot_map(g, positions, to_land, truth=None, ghosts=None):
     """8. Where are the ships? North up. g: the image on the map (mapping.Geocoded)."""
     from ..mapping_export import grey_range
     from ..mapping_viz import _coast, _content, _scale_bar, _show_image
@@ -309,8 +309,10 @@ def plot_map(g, positions, to_land, truth=None):
         ax.plot(x, y, "+", color=GREEN, ms=16, mew=2, ls="none", label="true position (simulated)")
     if positions:
         y, x = g.grid.pixel(*np.array(positions).T)
-        near = np.array(to_land) < 500
-        for k, c, n in ((~near, ORANGE, "ship"), (near, "#e5c700", "ship less than 500 m from land: check it")):
+        ghost = np.array([v is not None for v in ghosts or [None] * len(positions)])
+        near = (np.array(to_land) < 500) & ~ghost
+        for k, c, n in ((~near & ~ghost, ORANGE, "ship"), (near, "#e5c700", "ship less than 500 m from land: check it"),
+                        (ghost, "#b5bac0", "perhaps the ghost of a very bright ship")):
             if k.any():
                 ax.plot(x[k], y[k], "o", ms=13, mfc="none", mec=c, mew=2, ls="none", label=n)
         for k, (a, b) in enumerate(zip(x, y), 1):
@@ -320,16 +322,17 @@ def plot_map(g, positions, to_land, truth=None):
     ax.plot([], [], color="#4aa3ff", label="coastline of the terrain model")
     ax.legend(loc="lower right", fontsize=9)
     _scale_bar(ax, g.grid.ground_step((g.grid.bounds[1] + g.grid.bounds[3]) / 2), box)
-    ax.set(xlim=box[2:], ylim=box[1::-1], title=f"{len(positions)} ships on the map, north up")
+    ax.set(xlim=box[2:], ylim=box[1::-1], title=f"{len(positions)} detections on the map, north up")
     ax.set(xticks=np.linspace(*box[2:], 5), yticks=np.linspace(*box[:2], 5))
     ax.set_xticklabels([f"{g.grid.lonlat(0, v)[0]:.2f}°" for v in ax.get_xticks()])
     ax.set_yticklabels([f"{g.grid.lonlat(v, 0)[1]:.2f}°" for v in ax.get_yticks()])
     return fig
 
 
-def plot_chips(d: Detection, ships, positions, to_land, most: int = 24):
-    """9. Do they look like ships? The numbers are those of the map."""
-    from .ships_export import CHIP_M, chip
+def plot_chips(chips, ships, positions, to_land, ghosts=None, most: int = 24):
+    """9. Do they look like ships? The numbers are those of the map. chips: see ships_export.chip."""
+    from .ships_export import CHIP_M
+    ghosts = ghosts or [None] * len(ships)
     k = min(most, len(ships))
     cols = min(6, max(1, k))
     rows = max(1, -(-k // cols))
@@ -337,10 +340,10 @@ def plot_chips(d: Detection, ships, positions, to_land, most: int = 24):
     for a in ax.ravel():
         a.axis("off")
     im = None
-    for n, (a, s, (lon, lat), far) in enumerate(zip(ax.ravel(), ships, positions, to_land), 1):
-        x = chip(d, s)
-        im = a.imshow(x, cmap="gray", vmin=-10, vmax=25, aspect=d.cell_m[0] / d.cell_m[1], interpolation="nearest")
-        a.set_title(f"{n}: ~{s.length_m:.0f} m, {s.contrast_db:.0f} dB\n{lat:.4f}, {lon:.4f}" + (f"\n{far:.0f} m from land" if far < 500 else ""), fontsize=9)
+    for n, (a, x, s, (lon, lat), far, g) in enumerate(zip(ax.ravel(), chips, ships, positions, to_land, ghosts), 1):
+        im = a.imshow(x, cmap="gray", vmin=-10, vmax=25, aspect=x.shape[1] / x.shape[0], interpolation="nearest")
+        a.set_title(f"{n}: ~{s.length_m:.0f} m, {s.contrast_db:.0f} dB\n{lat:.4f}, {lon:.4f}" + (f"\n{far:.0f} m from land" if far < 500 else "")
+                    + (f"\nghost of {g + 1}?" if g is not None else ""), fontsize=9)
     if im is not None:
         fig.colorbar(im, ax=ax, label="dB above the sea", shrink=0.8)
     fig.suptitle(f"{k} of {len(ships)} detections, {CHIP_M:.0f} m wide: do they look like ships?" if ships else "no ship found")

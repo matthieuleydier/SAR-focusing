@@ -107,8 +107,8 @@ def test_refusals(scene, tmp_path):
     with pytest.raises(ValueError, match="terrain"):
         coast.land_mask(slc, Terrain.constant(0))
     from sarfocus.slc import SLC
-    with pytest.raises(ValueError, match="Stripmap"):
-        find_ships(SLC(slc.data, {**slc.meta, "mode": "IW"}), tmp_path, terrain=terrain)
+    with pytest.raises(ValueError, match="WV"):
+        find_ships(SLC(slc.data, {**slc.meta, "mode": "WV"}), tmp_path, terrain=terrain)
     with pytest.raises(ValueError, match="no sea"):
         find_ships(slc, tmp_path, terrain=terrain, margin_m=1e5, plots=False)
 
@@ -129,3 +129,81 @@ def test_the_command_on_a_focused_product(scene, tmp_path, monkeypatch):
     got = json.loads((tmp_path / "outputs" / name / "ships" / "ships.geojson").read_text())
     assert len(got["features"]) >= len([s for s in COAST_FLEET if s[2] >= 40])
     assert main(["ships", "--pol", "vv"]) == 1
+
+
+# ----------------------------------------------------------------------------- IW
+def test_ships_in_iw_from_the_raw_data(tmp_path):
+    """Five ships in raw echoes, three (short) bursts -> TOPS focusing -> detection -> longitude and latitude. The sea is the noise
+    of the receiver. One ship is on the seam of two bursts."""
+    pytest.importorskip("numba", reason="needs numba: uv sync --extra fast")
+    from raw_echoes import write_raw
+    from sarfocus.features.ships import detect_ships
+    from sarfocus.geocode import radar_to_ground
+    from sarfocus.level0.constants import C_LIGHT
+    from sarfocus.mapping_demo import pass_over
+    from sarfocus.pipeline import focus_product
+    from sarfocus.stripmap.orbit import Orbit
+    pvt, t0, r0 = pass_over(13.9, 40.7)
+    orb, sea = Orbit.from_pvt(pvt), float(geoid_height(13.9, 40.7))
+    where = [(-1.3, 300, 0.004), (-0.62, 900, 0.003), (0.1, 500, 0.008), (0.6, 1100, 0.002), (1.2, 700, 0.003)]
+    lon, lat = np.array([radar_to_ground(orb, t0 + a, r0 + b, sea) for a, b, _ in where]).T
+
+    def scat(orbit, tx):
+        t, r, _ = ground_to_radar(orbit, lon, lat, sea)
+        return r, t + tx - r / C_LIGHT, np.array([w[2] for w in where]) + 0j
+    safe = write_raw(tmp_path / "S1X_SHIPS.SAFE", pvt, scat, [t0 + 1.25 * j - 0.225 for j in (-1, 0, 1)], 770, 1000, r0, 60.0, 1, swath="IW1")
+    slc = focus_product(safe, bursts=None, plots=False)["hh_iw1"]
+    d = detect_ships(slc)
+    assert d.looks == (1, 3) or d.looks == (1, 4)
+    # the running Doppler must not disturb the law of the speckle
+    assert np.nanmean(d.ratio > d.law.threshold(1e-3)) == pytest.approx(1e-3, rel=0.6)
+    radar = RadarGrid.from_slc(slc)
+    got = [coast.locate(radar, s.row, s.col) for s in d.ships]
+    assert len(got) <= 7
+    for a, b in zip(lon, lat):
+        assert min(np.hypot((x - a) * 84400, (y - b) * 111200) for x, y in got) < 12
+
+
+def test_ghosts_are_where_the_pulse_rate_says():
+    """IW1: 1717 pulses per second, Doppler rate 2 V^2 / (lambda R)."""
+    meta = {"mode": "IW", "v_eff_m_s": [7110, 7110], "r_first_m": 838e3, "range_pixel_m": 2.33, "wavelength_m": 0.05547, "prf_hz": 486.5,
+            "pulse_prf_hz": 1717.1, "incidence_deg": [34, 34], "azimuth_pixel_m": 13.9}
+    lines = 1717.1 / (2 * 7110**2 / (0.05547 * 838e3)) * 486.5
+    ship = lambda row, col, db: Ship(row, col, 50, 20, db, 9)                                         # noqa: E731
+    ships = [ship(2000, 100, 45), ship(2000 + lines, 110, 18), ship(2000 - lines, 95, 20), ship(2000 + lines, 105, 40),
+             ship(2000 + lines / 2, 100, 18), ship(2000 + lines, 900, 18)]
+    assert coast.find_ghosts(ships, meta) == [None, 0, 0, None, None, None]
+
+
+def test_two_sub_swaths_count_a_ship_once(scene, tmp_path):
+    """The same image cut in two pieces that overlap: same ships as in one piece, and none twice."""
+    from sarfocus.slc import SLC
+    slc, terrain, truth = scene
+    k = slc.shape[1]
+    parts = {}
+    for name, cols in (("iw1", (0, int(0.62 * k))), ("iw2", (int(0.4 * k), k))):
+        p = slc.crop(cols=cols)
+        parts[f"hh_{name}"] = p.save(tmp_path / f"slc_hh_{name}.npz")
+    whole = find_ships(slc, tmp_path / "a", terrain=terrain, plots=False)
+    both = find_ships(parts, tmp_path / "b", terrain=terrain)
+    assert set(both["sources"]) == {"hh_iw1", "hh_iw2"}
+    a, b = (np.array(sorted(r["positions"])) for r in (whole, both))
+    big = [s for s in truth if s["length_m"] >= 40]
+    assert abs(len(a) - len(b)) <= 2 and len(b) >= len(big)
+    for i in range(len(b)):
+        assert (np.hypot(*(b - b[i]).T) > 5e-4).sum() == len(b) - 1
+    assert (tmp_path / "b" / "figures" / "ships_7_land_hh_iw2.png").exists()
+    with pytest.raises(ValueError, match="one polarisation"):
+        find_ships({"hh_iw1": slc, "hv_iw1": SLC(slc.data, {**slc.meta, "polarisation": "hv"})}, tmp_path, terrain=terrain)
+
+
+def test_which_images_are_searched(tmp_path):
+    from sarfocus.pipeline import images_for_ships
+    with pytest.raises(FileNotFoundError):
+        images_for_ships(tmp_path)
+    for k in ("vv_iw1", "vh_iw1", "vh_iw2"):
+        (tmp_path / f"slc_{k}.npz").touch()
+    assert list(images_for_ships(tmp_path)) == ["vh_iw1", "vh_iw2"]
+    assert list(images_for_ships(tmp_path, "vv")) == ["vv_iw1"] and list(images_for_ships(tmp_path, "VH_IW2")) == ["vh_iw2"]
+    with pytest.raises(FileNotFoundError, match="HH"):
+        images_for_ships(tmp_path, "hh")
