@@ -71,6 +71,8 @@ The README has the [full layout](README.md#layout). To find your way:
 | Two pixel sizes on the map | The whole map must fit in memory (`choose_grid`); the finer web tiles are read piece by piece in the SLC (`detail_zoom`, `read_detail`) |
 | Interferograms computed in radar geometry, then put on the map | the map grid is the same for all dates |
 | Interferograms have their own screen in the app | The map must not be overloaded (asked by the owner). One step at a time, one interferogram at most on the map |
+| App: figures in one line under the map, one shown large on demand; panels fold | Scrolling through a gallery was not practical (asked by the owner). Don't put figures back in the side panel |
+| App: the page keeps nothing, `outputs/` does | Closing the window must not cost a focusing: `/api/state` lists the images already made and the running jobs |
 | Air: only the part that follows the altitude, on one pair | Chosen by the owner before a weather model or a stack of 15-20 images. The step 4 image stays available: a movement can look the same |
 | Air: neighbours are compared, the phase is never unwrapped along the line | One line through the whole image failed on the first real pair: turbulence over several turns, and an "explained variance" that was high by construction |
 | Ships: ratio to the sea around (CFAR), no calibration first | A ratio does not depend on the unit. Speckle x waves (K distribution): speckle alone gives ~40 times too many false alarms |

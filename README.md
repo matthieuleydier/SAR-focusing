@@ -66,7 +66,16 @@ uv run sarfocus show outputs/<product>/slc_hh.npz   # IW / EW / WV: one file per
 uv run sarfocus app          # opens http://127.0.0.1:8765 in your browser, Ctrl+C to stop
 ```
 
-A page with three columns: the controls, the map, the results.
+A page with the controls on the left, the map in the middle, the results on the right, and the figures in one line under the map:
+
+- **Panels**: the small tab on the edge of a panel folds or opens it, its border can be dragged (double-click: usual width). The left panel is
+  only useful at the start: it folds by itself when an image opens, until you fold or open it yourself; then the app keeps your choice.
+- **Figures**: click one to see it large over the map, click it again (or *Esc*) to go back. ← → go to the next one, a click on the large figure
+  shows its real pixels, and the buttons above the line keep one step only (raw echoes, focusing, map, ships).
+- **Full screen**: the button at the bottom right, or the *F* key. The panels come back when you leave.
+- **Nothing to compute again**: *My focused images* lists everything already in `outputs/`, even if it is not in the current search. One click brings
+  back the figures, the image on the map and the ships. The last image opens with the page. If you close the page during a focusing, it goes on
+  and the page finds it again, as long as `sarfocus app` still runs in the terminal; stopping the terminal stops the job.
 
 1. **Where**: type a place and press *Enter* or *Find* (other places with the same name are listed
    below the box, click one to switch), or *Draw a box* (click and drag on the map), or
@@ -84,7 +93,7 @@ A page with three columns: the controls, the map, the results.
    the results and the selection.
 5. **Download** (asks for your CDSE login once if it is not in the environment / `~/.netrc`;
    kept in memory only), then **Focus**: progress bar, the step-by-step log, and every figure of
-   the focusing in a gallery, with a caption. **Only my area** (ticked) focuses the area drawn on the
+   the focusing in the line under the map, with a caption. **Only my area** (ticked) focuses the area drawn on the
    map plus a buffer, and the image opens in a viewer where you can zoom down to the single pixel.
    Without it, the options follow the mode: number of echoes in
    Stripmap, sub-swaths and bursts in IW / EW, vignettes in WV. Under the buttons, a line says
@@ -101,12 +110,13 @@ again and it asks Copernicus for the missing part only (if the server can't do t
    this existed, the **On the map** button does it (no need to focus again).
 
 7. **Find ships**: once focused, this button masks the land and draws the [ships](#finding-ships) on the map; click a circle for its picture.
+   Once done, the same button only shows them again; ↻ next to it searches again.
 
 8. **Interferograms** have [their own screen](#two-dates-the-interferogram) (button at the top left), so the map stays readable.
 
 The page talks to a small server on your own computer only (127.0.0.1); it uses the same
 functions as the commands below, and the same `data/` and `outputs/` folders, so you can mix both.
-The last search is restored when you reopen the page.
+The last search and the last image are restored when you reopen the page.
 
 ### Choosing the area: `sarfocus search WHERE`
 
