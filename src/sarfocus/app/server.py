@@ -9,7 +9,9 @@ computer only), a JSON API, and one HTML page (static/index.html, Leaflet from a
 Long jobs (download, focus) run in a background thread; the page polls their progress.
 
     GET  /                      the page
-    GET  /api/state             workspace, downloaded products, last search, credentials known?
+    GET  /api/state             workspace, downloaded products, last search, credentials known?, images already focused,
+                                jobs still running: what a page opened again needs to find its work back
+    GET  /api/figures?product=  figures, map and ships of an image already focused
     GET  /api/geocode?q=...     place name -> up to 5 matching areas (OpenStreetMap)
     POST /api/search            {ring, start, end, mode, level, orbit, relorbit, platform, pol, min_coverage}
     POST /api/login             {user, password, totp}: CDSE account, kept in memory only
@@ -54,9 +56,10 @@ STATIC = Path(__file__).with_name("static")
 
 # ============================================================================ background jobs
 class Job:
-    def __init__(self, kind: str, label: str):
+    def __init__(self, kind: str, label: str, screen: str = "map"):
         self.id = uuid.uuid4().hex[:10]
         self.kind, self.label = kind, label
+        self.screen = screen            # where the page shows it: "map" or "ifg"
         self.state = "running"          # running / done / error
         self.progress = None            # 0..1 or None (unknown)
         self.message = "starting"
@@ -65,7 +68,7 @@ class Job:
         self.t0 = time.time()
 
     def to_dict(self):
-        return {"id": self.id, "kind": self.kind, "label": self.label, "state": self.state,
+        return {"id": self.id, "kind": self.kind, "label": self.label, "screen": self.screen, "state": self.state,
                 "progress": self.progress, "message": self.message, "log": self.lines[-400:],
                 "result": self.result, "elapsed": round(time.time() - self.t0, 1)}
 
@@ -119,6 +122,30 @@ class App:
         d = self.ws.outputs / safe_name.removesuffix(".SAFE")
         return sorted(f.name for f in d.glob("slc_*.npz")) if d.exists() else []
 
+    def images(self) -> list[dict]:
+        """What is already focused in outputs/, the newest first, even if it is not in the last search.
+        Everything comes from the names and dates of the files: no image is opened."""
+        rows = []
+        for d in self.ws.outputs.glob("*/") if self.ws.outputs.exists() else []:
+            made = [*d.glob("slc_*.npz"), *d.glob("map/map.json"), *d.glob("ships/ships.json")]
+            if not made or d.name.startswith("S1X_DEMO_IFG"):       # the two passes of a simulated interferogram: nothing to look at
+                continue
+            parts, demo = d.name.split("_"), d.name.startswith("S1X_DEMO")
+            day = next((q for q in parts if len(q) == 15 and q[8] == "T" and q[:8].isdigit()), None)
+            beam = next((m for m in ("IW", "EW", "WV") if m in parts), "SM")
+            rows.append({"product": d.name, "demo": demo, "mode": beam, "platform": parts[0],
+                         "date": f"{day[:4]}-{day[4:6]}-{day[6:8]} {day[9:11]}:{day[11:13]}" if day else None,
+                         "slcs": sorted(f.name for f in d.glob("slc_*.npz")),
+                         "safe": str(self.ws.data / f"{d.name}.SAFE") if (self.ws.data / f"{d.name}.SAFE").is_dir() else None,
+                         "made": max(f.stat().st_mtime for f in made)})
+        return sorted(rows, key=lambda r: -r["made"])
+
+    def folder_name(self, name: str) -> str:
+        """The name used in outputs/: the last field of the downloaded folder can differ from the catalogue's."""
+        stem = name.removesuffix(".SAFE")
+        safe = None if (self.ws.outputs / stem).is_dir() else self.ws.safe_for(name)
+        return safe.name if safe else name
+
     def get_account(self) -> cdse.TokenSource:
         """The account typed in the page, else the one of the environment or ~/.netrc."""
         if self.account is None or not self.account.usable:
@@ -132,12 +159,12 @@ class App:
         except RuntimeError:
             return False
 
-    def start_job(self, kind, label, fn) -> Job:
+    def start_job(self, kind, label, fn, screen="map") -> Job:
         with self.lock:
             busy = [j for j in self.jobs.values() if j.state == "running" and j.kind == kind]
             if busy:
                 raise RuntimeError(f"a {kind} is already running: {busy[0].label}")
-            job = Job(kind, label)
+            job = Job(kind, label, screen)
             self.jobs[job.id] = job
 
         def run():
@@ -166,6 +193,7 @@ class App:
                 "credentials": self.credentials_known(),
                 "last_search": {"aoi": aoi.to_geojson() if aoi else None, "aoi_name": aoi.name if aoi else None,
                                 "query": query, "products": self.product_rows(products)},
+                "images": self.images(),
                 "jobs": [j.to_dict() for j in self.jobs.values() if j.state == "running"]}
 
     def api_geocode(self, q):
@@ -441,7 +469,7 @@ class App:
             interfere_products(a["files"][pol], c["files"][pol], out, height=height)
             return self.ifg_result(out)
         # same kind as a focusing: one at a time, both use all the processor cores
-        return self.start_job("focus", f"interferogram {a['date']} / {c['date']}", run).to_dict()
+        return self.start_job("focus", f"interferogram {a['date']} / {c['date']}", run, "ifg").to_dict()
 
     def api_ifg_demo(self, b):
         from ..pipeline import run_ifg_demo
@@ -454,7 +482,7 @@ class App:
         dn = float(b["dn"]) if b.get("dn") not in (None, "") else None
         if dn is not None and not abs(dn) <= 80:
             raise ValueError("choose a change of refractivity between -80 and 80")
-        return self.start_job("focus", "simulated interferogram", lambda job: self.ifg_result(run_ifg_demo(self.ws, bn, days, mode=mode, dn=dn))).to_dict()
+        return self.start_job("focus", "simulated interferogram", lambda job: self.ifg_result(run_ifg_demo(self.ws, bn, days, mode=mode, dn=dn)), "ifg").to_dict()
 
     def api_modes(self, _q):
         return {"modes": describe_modes()}
@@ -478,9 +506,7 @@ class App:
             if d.exists() else []
 
     def api_figures(self, q):
-        figures = self.figures(q["product"])
-        return {"figures": figures, "captions": self.captions(figures), "viewers": self.viewers(q["product"]),
-                "map": self.map_of(q["product"]), "ships": self.ships_of(q["product"])}
+        return self.focus_result(self.folder_name(q["product"]))
 
     def api_job(self, job_id):
         job = self.jobs.get(job_id)

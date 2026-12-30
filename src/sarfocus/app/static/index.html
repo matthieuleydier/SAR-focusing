@@ -10,11 +10,43 @@
   :root { --asc: #2a6fdb; --desc: #e8743b; --aoi: #c0392b; --ink: #222; --muted: #666; --line: #ddd; --bg: #f7f7f5; }
   * { box-sizing: border-box; }
   body { margin: 0; font: 13px/1.4 system-ui, -apple-system, sans-serif; color: var(--ink); height: 100vh;
-         display: grid; grid-template-columns: 330px 1fr 460px; grid-template-rows: 100vh; }
+         display: grid; grid-template-columns: var(--l) minmax(0, 1fr) var(--r); grid-template-rows: 100vh; overflow: hidden;
+         --l: min(var(--lw, 330px), 45vw); --r: min(var(--rw, 460px), 45vw); }
+  /* the side panels fold (no-left, no-right); the interferograms have only the left one */
+  body.no-left { --l: 0px; } body.no-right, body.ifg { --r: 0px; }
+  body.no-left #controls, body.no-left #ifg-side, body.no-right #results { display: none; }
   #controls, #results { overflow: auto; background: var(--bg); }
   #controls { border-right: 1px solid var(--line); padding: 12px 14px; }
   #results { border-left: 1px solid var(--line); padding: 12px 14px; }
-  #map { height: 100%; }
+  #center { grid-column: 2; grid-row: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  #view { flex: 1; position: relative; min-height: 0; } #map, #ifg-main, #stage { position: absolute; inset: 0; }
+  .edge { position: absolute; top: 50%; transform: translateY(-50%); z-index: 1300; padding: 12px 4px; background: #fff; border-color: #bbb;
+          font-size: 12px; box-shadow: 0 1px 5px #0003; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .edge span { writing-mode: vertical-rl; }
+  .edge.l { left: 0; border-left: 0; border-radius: 0 6px 6px 0; } .edge.r { right: 0; border-right: 0; border-radius: 6px 0 0 6px; }
+  .split { position: absolute; top: 0; bottom: 0; width: 7px; z-index: 1250; cursor: col-resize; touch-action: none; }
+  .split:hover, .split.drag { background: #2a6fdb55; } .split.l { left: 0; } .split.r { right: 0; }
+  body.no-left .split.l, body.no-right .split.r, body.ifg .split.r, body.ifg .edge.r { display: none; }
+  /* the figures: one line under the map; a click opens one over the map */
+  #dock { background: var(--bg); border-top: 1px solid var(--line); }
+  #dock-bar { display: flex; gap: 6px; align-items: center; padding: 4px 8px; } #dock-bar button { padding: 2px 8px; font-size: 12px; white-space: nowrap; }
+  #dock-groups { display: flex; gap: 4px; flex: 1; overflow-x: auto; min-width: 0; }
+  #strip { display: flex; gap: 6px; overflow-x: auto; padding: 2px 8px 8px; } body.no-dock #strip, #strip:empty { display: none; }
+  #strip button { flex: 0 0 132px; height: 104px; padding: 3px; text-align: left; font-size: 10px; line-height: 1.25; color: var(--muted); overflow: hidden;
+                  display: flex; flex-direction: column; gap: 3px; border-color: var(--line); }
+  #strip button.on, #strip button.on:hover { background: #ffe9a8; color: var(--ink); border-color: var(--ink); }
+  #strip span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  #strip img, #strip .page { width: 100%; height: 66px; object-fit: contain; background: #fff; flex: none; }
+  #strip .page { background: #222; color: #fff; display: grid; place-items: center; font-size: 12px; font-weight: 600; text-align: center; }
+  #stage { z-index: 1200; background: #fff; display: none; flex-direction: column; } #stage.open { display: flex; }
+  #stage-bar { display: flex; gap: 6px; align-items: center; padding: 5px 10px; background: var(--bg); border-bottom: 1px solid var(--line); }
+  #stage-bar b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #stage-body { flex: 1; min-height: 0; overflow: auto; padding: 0 22px; } #stage-body.page { padding: 0; overflow: hidden; }
+  #stage-body img { width: 100%; height: 100%; object-fit: contain; display: block; cursor: zoom-in; }
+  #stage-body img.actual { width: auto; height: auto; max-width: none; cursor: zoom-out; } #stage-body iframe { width: 100%; height: 100%; border: 0; display: block; }
+  summary { cursor: pointer; } summary h2 { display: inline; } details.sec { margin-bottom: 12px; } details.sec > summary { margin-bottom: 6px; }
+  .image { display: block; width: 100%; text-align: left; margin-bottom: 4px; } .image.on, .image.on:hover:not(:disabled) { background: #ffe9a8; color: var(--ink); }
+  .image .hint { margin: 0; overflow-wrap: anywhere; }
   h1 { font-size: 16px; margin: 0 0 4px; } h2 { font-size: 13px; margin: 16px 0 6px; text-transform: uppercase;
        letter-spacing: .04em; color: var(--muted); }
   .step { display: inline-block; width: 18px; height: 18px; border-radius: 50%; background: var(--ink); color: #fff;
@@ -49,10 +81,6 @@
   @keyframes slide { from { margin-left: -30%; } to { margin-left: 100%; } }
   pre#log { background: #1e1e1e; color: #ddd; font-size: 11px; padding: 8px; border-radius: 5px; max-height: 190px;
             overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0 0; }
-  #gallery { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
-  #gallery a { display: block; background: #fff; border: 1px solid var(--line); border-radius: 4px; padding: 3px;
-               font-size: 10px; color: var(--muted); text-decoration: none; }
-  #gallery img { width: 100%; display: block; }
   .legend { display: flex; gap: 12px; font-size: 11px; color: var(--muted); margin: 4px 0; }
   .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 3px; vertical-align: -1px; }
   dialog { border: 1px solid #999; border-radius: 8px; width: 330px; }
@@ -70,28 +98,24 @@
   #bulk { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 8px 0 4px; }
   #bulk .grow { flex: 1; } th.cb, td.cb { width: 18px; padding-right: 0; }
   #area-opts { margin-top: 8px; } #area-opts input[type=checkbox] { width: auto; }
-  #viewer iframe { width: 100%; height: 380px; border: 1px solid var(--line); border-radius: 4px; margin-top: 4px; }
-  #viewer:not(:empty) { margin-top: 10px; }
   #c-why { margin-top: 4px; } #c-why:empty, #c-msg:empty { display: none; }
   #c-msg { margin-top: 6px; padding: 6px 8px; border-radius: 5px; background: #fdecee; color: #b00020; }
   #overlays { background: #fff; padding: 8px 10px; border-radius: 6px; box-shadow: 0 1px 6px #0005; max-width: 300px; font-size: 12px; }
   #overlays label { font-weight: 400; margin: 2px 0; } #overlays input[type=range] { width: 100%; }
+  #overlays .date span { min-width: 0; overflow-wrap: anywhere; } #job-msg, #ijob-msg { overflow-wrap: anywhere; }
   #overlays .date { font-weight: 600; margin-top: 6px; display: flex; gap: 6px; } #overlays .date button { padding: 0 6px; margin-left: auto; }
   #map.has-radar .leaflet-aoi-pane path { fill-opacity: 0; }
   .tabs { display: flex; gap: 4px; margin: 8px 0; } .tabs button { flex: 1; }
-  #ifg { grid-column: 1 / 4; grid-row: 1; z-index: 1500; background: #fff; display: none; grid-template-columns: 300px 1fr; min-width: 0; }
-  body.ifg #ifg { display: grid; } body.ifg #controls, body.ifg #map, body.ifg #results { visibility: hidden; }
-  #controls { grid-column: 1; grid-row: 1; } #map { grid-column: 2; grid-row: 1; } #results { grid-column: 3; grid-row: 1; }
-  #ifg-side { overflow: auto; padding: 12px 14px; background: var(--bg); border-right: 1px solid var(--line); }
-  #ifg-main { overflow: auto; min-width: 0; } #ifg-main iframe { width: 100%; height: calc(100vh - 56px); border: 0; display: block; }
+  #controls { grid-column: 1; grid-row: 1; } #results { grid-column: 3; grid-row: 1; }
+  #ifg-side { grid-column: 1; grid-row: 1; overflow: auto; padding: 12px 14px; background: var(--bg); border-right: 1px solid var(--line); }
+  #ifg-main { z-index: 1100; background: #fff; overflow: auto; } #ifg-main iframe { width: 100%; height: 100%; border: 0; display: block; }
+  body:not(.ifg) #ifg-side, body:not(.ifg) #ifg-main, body.ifg #controls, body.ifg #results { display: none; }
   #ifg-empty { padding: 40px; max-width: 620px; } #ifg-empty li { margin: 6px 0; }
   #net { width: 100%; background: #fff; border: 1px solid var(--line); border-radius: 5px; touch-action: manipulation; }
   #pair { margin-top: 8px; padding: 8px; background: #fff; border: 1px solid var(--line); border-radius: 6px; }
   #pair .big { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .made { padding: 7px 8px; background: #fff; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 6px; cursor: pointer; }
   .made:hover { background: #fff7d6; } .made.on { background: #ffe9a8; } .made button { padding: 1px 7px; font-size: 11px; margin-top: 3px; }
-  #ifg-figs { padding: 10px 14px 20px; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
-  #ifg-figs a { font-size: 12px; color: var(--muted); text-decoration: none; border: 1px solid var(--line); border-radius: 4px; padding: 5px; } #ifg-figs img { width: 100%; display: block; }
   .key { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin: 0 2px 0 6px; }
 </style>
 </head>
@@ -152,23 +176,58 @@
       <select id="platform"><option value="">all</option><option>S1A</option><option>S1B</option><option>S1C</option><option>S1D</option></select></div>
     <div><label>min. area covered (%)</label><input id="mincov" type="number" min="0" max="100" value="0"></div>
   </div>
-  <div id="modecard">
+  <details id="modecard" open><summary><b>How this mode works</b></summary>
     <svg id="modesvg" viewBox="0 0 290 150" role="img" aria-label="how this mode covers the ground"></svg>
     <b id="m-name"></b> <span class="hint" id="m-nums"></span>
     <div id="m-summary"></div>
     <div class="hint" id="m-focusing"></div>
     <button id="demo" title="simulate a small product of this mode, decode it and focus it: no download, about a minute or two">▶ Try it on a synthetic product</button>
-  </div>
+  </details>
   <div class="hint">Level-0 of every mode can be focused. IW covers almost all land; Stripmap only a few areas; EW the polar seas; WV the open ocean.</div>
   <button id="search" class="primary">Search</button>
   <button id="reset" style="width:100%; margin-top:6px" title="clear the area, the results and the selection">⟲ New search</button>
   <div id="status"></div>
 </div>
 
-<div id="map"></div>
+<div id="center">
+  <div id="view">
+    <div id="map"></div>
+    <div id="ifg-main">
+    <div id="ifg-empty">
+      <h1>Two images, one measurement</h1>
+      <p>The phase of one image looks like noise. The <b>difference</b> between the phases of two images of the same place, taken from almost the same point of the sky, draws the relief and the movements of the ground.</p>
+      <p>To make one with real images:</p>
+      <ol><li>on the map, search SM or IW acquisitions of your area;</li>
+      <li>tick two dates <b>of the same row</b> of the timeline (same relative orbit and same pass);</li>
+      <li>download both, then focus both with <b>only my area</b>, the same area;</li>
+      <li>come back here: the two dates are on the chart, with their Bn and Bt.</li></ol>
+      <p>Or press <b>Simulate</b> on the left: no download, less than two minutes.</p>
+    </div>
+    <iframe id="ifg-view" title="interferogram" style="display:none"></iframe>
+  </div>
+    <div id="stage">
+      <div id="stage-bar"><button id="s-prev" title="previous figure (←)">‹</button><button id="s-next" title="next figure (→)">›</button>
+        <b id="s-title"></b><button id="s-zoom" title="or click on the figure">1:1</button><a id="s-open" target="_blank">open in a tab ↗</a>
+        <button id="s-close" title="back to the map (Esc)">× Close</button></div>
+      <div id="stage-body"></div>
+    </div>
+    <div class="split l" title="drag to resize, double-click for the usual width"></div><div class="split r" title="drag to resize, double-click for the usual width"></div>
+    <button class="edge l" id="edge-l"></button><button class="edge r" id="edge-r"></button>
+  </div>
+  <div id="dock">
+    <div id="dock-bar"><button id="dock-toggle"></button><div id="dock-groups"></div><button id="full" title="shortcut: F">⛶ Full screen</button></div>
+    <div id="strip"></div>
+  </div>
+</div>
 
 <div id="results">
-  <h2 style="margin-top:0"><span class="step">4</span>Acquisitions</h2>
+  <details class="sec" id="mine" style="display:none" open>
+    <summary><h2>My focused images <span id="mine-n"></span></h2></summary>
+    <div class="hint">Already computed: a click opens the figures, the map and the ships again.</div>
+    <div id="mine-list" style="max-height:26vh; overflow:auto"></div>
+  </details>
+  <details class="sec" id="acq" open>
+  <summary><h2><span class="step">4</span>Acquisitions</h2></summary>
   <div class="legend">
     <span><span class="dot" style="background:var(--asc)"></span>ascending</span>
     <span><span class="dot" style="background:var(--desc)"></span>descending</span>
@@ -188,18 +247,20 @@
       <tbody id="rows"><tr><td colspan="10" class="hint">Search to see results.</td></tr></tbody>
     </table>
   </div>
+  </details>
   <div id="card" style="display:none">
     <h2 style="margin-top:0"><span class="step">5</span>Selected</h2>
     <div class="name" id="c-name"></div>
     <div class="hint" id="c-info"></div>
     <div class="row" style="margin-top:8px">
       <button id="c-download">↓ Download</button>
-      <button id="c-focus">▶ Focus</button>
       <button id="c-map" style="display:none" title="show the focused image on the map, north up">▦ On the map</button>
       <button id="c-ships" style="display:none" title="mask the land, then find what is too bright to be the sea around it">⛴ Find ships</button>
+      <button id="c-ships-again" style="display:none; flex:0 1 auto" title="search again: replaces the ships found before">↻</button>
     </div>
     <div class="hint" id="c-why"></div>
     <div id="c-msg"></div>
+    <details id="again" open style="margin-top:8px"><summary>Focus again, with another area or other options <span class="hint">(replaces this image)</span></summary>
     <div id="area-opts">
       <label><input id="only-aoi" type="checkbox" checked> <b>only my area</b>, at full resolution</label>
       <div class="row" id="area-more">
@@ -215,18 +276,17 @@
       <div style="flex:0"><label>figures</label><input id="plots" type="checkbox" checked></div>
     </div>
     <div class="hint" id="focus-hint"></div>
+    <button id="c-focus" style="width:100%; margin-top:6px">▶ Focus</button>
+    </details>
     <div id="job" style="display:none">
       <div class="hint" id="job-msg"></div>
       <div class="bar" id="job-bar"><div></div></div>
-      <pre id="log"></pre>
+      <details id="logbox" open><summary class="hint">step-by-step log</summary><pre id="log"></pre></details>
     </div>
-    <div id="viewer"></div>
-    <div id="gallery"></div>
   </div>
 </div>
 
-<div id="ifg">
-  <div id="ifg-side">
+<div id="ifg-side">
     <h1>sarfocus</h1>
     <div class="tabs"><button id="tab-map">Map</button><button class="on">Interferograms</button></div>
     <h2>Choose a pair</h2>
@@ -251,21 +311,6 @@
       <button id="d-go">▶ Simulate</button>
     </div>
   </div>
-  <div id="ifg-main">
-    <div id="ifg-empty">
-      <h1>Two images, one measurement</h1>
-      <p>The phase of one image looks like noise. The <b>difference</b> between the phases of two images of the same place, taken from almost the same point of the sky, draws the relief and the movements of the ground.</p>
-      <p>To make one with real images:</p>
-      <ol><li>on the map, search SM or IW acquisitions of your area;</li>
-      <li>tick two dates <b>of the same row</b> of the timeline (same relative orbit and same pass);</li>
-      <li>download both, then focus both with <b>only my area</b>, the same area;</li>
-      <li>come back here: the two dates are on the chart, with their Bn and Bt.</li></ol>
-      <p>Or press <b>Simulate</b> on the left: no download, less than two minutes.</p>
-    </div>
-    <iframe id="ifg-view" title="interferogram" style="display:none"></iframe>
-    <div id="ifg-figs"></div>
-  </div>
-</div>
 
 <div id="toast"></div>
 <dialog id="login">
@@ -285,7 +330,8 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const ASC = '#2a6fdb', DESC = '#e8743b', AOI_C = '#c0392b';
-const state = { ring: null, aoiName: null, products: [], layers: [], sel: null, credentials: false, drawMode: null, modes: {},
+// sel: the selected row of the search; extra: an image focused before, opened from "My focused images" and not in this search
+const state = { ring: null, aoiName: null, products: [], layers: [], sel: null, extra: null, images: [], result: null, show: 0, credentials: false, drawMode: null, modes: {},
                 checked: new Set(), busy: { download: false, focus: false } };
 
 // ------------------------------------------------------------------ API
@@ -314,8 +360,128 @@ $('toast').onclick = () => $('toast').style.display = 'none';
 // an error that belongs to the selected product: shown in its card (and as a toast)
 function cardError(msg) { $('c-msg').textContent = msg; toast(msg); }
 
+// ------------------------------------------------------------------ the layout: panels, figures, full screen
+// Your choices are kept in the browser. The left panel is only useful at the start: it folds by itself
+// when an image opens, unless you have already folded or opened it yourself.
+const memory = {
+  get: (k) => { try { return localStorage.getItem('sarfocus.' + k); } catch (e) { return null; } },
+  set: (k, v) => { try { localStorage.setItem('sarfocus.' + k, v); } catch (e) { /* private window: only forgotten */ } } };
+const ui = Object.fromEntries(['left', 'side', 'right', 'dock'].map(k => [k, memory.get(k) !== '0']));       // side: the left panel of the interferograms
+let beforeFull = null;                                   // the panels as they were before the full screen
+const leftKey = () => document.body.classList.contains('ifg') ? 'side' : 'left';
+function layout() {
+  const left = ui[leftKey()], c = document.body.classList;
+  c.toggle('no-left', !left); c.toggle('no-right', !ui.right); c.toggle('no-dock', !ui.dock);
+  const name = leftKey() === 'side' ? 'Pairs' : 'Search';
+  $('edge-l').innerHTML = left ? '‹' : `›<span>${name}</span>`; $('edge-r').innerHTML = ui.right ? '›' : '‹<span>Images</span>';
+  $('edge-l').title = (left ? 'fold' : 'open') + ' this panel'; $('edge-r').title = (ui.right ? 'fold' : 'open') + ' this panel';
+  $('dock-toggle').textContent = `${ui.dock ? '▾' : '▸'} Figures (${dock.items.length})`;
+  $('full').textContent = beforeFull ? '× Leave full screen' : '⛶ Full screen';
+}
+function toggle(k) { ui[k] = !ui[k]; if (!beforeFull) memory.set(k, ui[k] ? 1 : 0); layout(); }
+function foldLeft() { if (memory.get('left') === null && !beforeFull) { ui.left = false; layout(); } }
+$('edge-l').onclick = () => toggle(leftKey()); $('edge-r').onclick = () => toggle('right'); $('dock-toggle').onclick = () => toggle('dock');
+
+function setFull(on) {
+  if (on === !!beforeFull) return;
+  if (on) { beforeFull = { ...ui }; ui.left = ui.side = ui.right = ui.dock = false; document.documentElement.requestFullscreen?.().catch(() => {}); }
+  else { Object.assign(ui, beforeFull); beforeFull = null; if (document.fullscreenElement) document.exitFullscreen(); }
+  layout();
+}
+$('full').onclick = () => setFull(!beforeFull);
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) setFull(false); });      // Esc: the browser leaves by itself
+
+for (const [side, sign, key] of [['l', 1, 'lw'], ['r', -1, 'rw']]) {
+  const bar = document.querySelector('.split.' + side), set = (w) => document.documentElement.style.setProperty('--' + key, w + 'px');
+  if (+memory.get(key)) set(+memory.get(key));
+  let from = null, width = 0;
+  bar.onpointerdown = (e) => { const panel = side === 'r' ? $('results') : $(leftKey() === 'side' ? 'ifg-side' : 'controls');
+    from = e.clientX; width = 0; bar.start = panel.offsetWidth; bar.setPointerCapture(e.pointerId); bar.classList.add('drag'); e.preventDefault(); };
+  bar.onpointermove = (e) => { if (from !== null) set(width = Math.max(240, Math.min(innerWidth * .45, bar.start + sign * (e.clientX - from)))); };
+  bar.onpointerup = bar.onpointercancel = () => { from = null; bar.classList.remove('drag'); if (width) memory.set(key, Math.round(width)); };
+  bar.ondblclick = () => { document.documentElement.style.removeProperty('--' + key); memory.set(key, ''); };
+}
+
+// ---- the figures. Each screen (map, interferograms) keeps its own list; `open` is the address of the one shown large.
+const STEPS = [['page', 'Full resolution'], ['l0', 'Raw echoes'], ['focus', 'Focusing'], ['slc', 'Quick look'], ['map', 'On the map'], ['ships', 'Ships'],
+               ['ifg', 'Interferogram'], ['compare', 'Against ESA'], ['other', 'Others']];
+const dock = { items: [], sets: { map: [], ifg: [] }, step: null, open: null };
+const file = (f) => f.split('/').pop().split('?')[0];          // without its version, ?v=...
+function figureItems(r) {
+  const label = (f) => file(f).replace(/^slc_|\.html$/g, '').replace(/_/g, ' ').toUpperCase();
+  const items = [...(r.viewers || []).map(f => ({ src: f, step: 'page', short: label(f), title: `${label(f)} at full resolution: scroll to zoom, one pixel = one sample` })),
+    ...r.figures.map(f => { const k = file(f).split('_')[0];
+      return { src: f, step: STEPS.some(q => q[0] === k) ? k : 'other', title: (r.captions || {})[f] || file(f) }; })];
+  const rank = (i) => STEPS.findIndex(q => q[0] === i.step);
+  return items.sort((a, b) => rank(a) - rank(b));             // stable: the order of the server inside a step
+}
+function setFigures(screen, items) {
+  dock.sets[screen] = items;
+  if ((screen === 'ifg') === document.body.classList.contains('ifg')) useFigures(screen);
+}
+function useFigures(screen) {
+  dock.items = dock.sets[screen];
+  if (!dock.items.some(i => i.step === dock.step)) dock.step = null;
+  if (!dock.items.some(i => i.src === dock.open)) openFigure(null); else drawDock();
+}
+const inStep = () => dock.items.filter(i => !dock.step || i.step === dock.step);
+function drawDock() {
+  layout();
+  const g = $('dock-groups'); g.innerHTML = '';
+  const steps = STEPS.filter(([k]) => dock.items.some(i => i.step === k));
+  if (!dock.items.length) g.innerHTML = '<span class="hint">the figures of every step will be here, in one line</span>';
+  else if (steps.length > 1) [[null, 'All'], ...steps].forEach(([k, name]) => {
+    const b = document.createElement('button'); b.textContent = name; b.className = dock.step === k ? 'on' : '';
+    b.onclick = () => { dock.step = k; if (!ui.dock) toggle('dock'); drawDock(); $('strip').scrollLeft = 0; }; g.append(b); });
+  const keep = $('strip').scrollLeft; $('strip').innerHTML = '';
+  inStep().forEach(i => {
+    const b = document.createElement('button'), pic = document.createElement(i.step === 'page' ? 'div' : 'img');
+    if (i.step === 'page') { pic.className = 'page'; pic.textContent = '🔍 ' + i.short; } else { pic.loading = 'lazy'; pic.alt = ''; pic.src = i.src; }
+    const cap = document.createElement('span'); cap.textContent = i.title;
+    b.dataset.src = i.src; b.title = i.title; b.className = i.src === dock.open ? 'on' : ''; b.append(pic, cap);
+    b.onclick = () => openFigure(i.src === dock.open ? null : i.src); $('strip').append(b); });
+  $('strip').scrollLeft = keep;
+}
+// one figure, large, over the map. null: back to the map
+function openFigure(src) {
+  const i = dock.items.find(q => q.src === src), body = $('stage-body'); dock.open = i ? src : null;
+  $('stage').classList.toggle('open', !!i); body.innerHTML = '';
+  if (i) {
+    const page = i.step === 'page', e = document.createElement(page ? 'iframe' : 'img');
+    if (!inStep().includes(i)) dock.step = null;
+    e.src = src; e.title = i.title; if (!page) { e.alt = i.title; e.onclick = (ev) => zoomFigure(ev); }
+    body.className = page ? 'page' : ''; body.append(e);
+    $('s-title').textContent = $('s-title').title = `${inStep().indexOf(i) + 1}/${inStep().length} · ${i.title}`;
+    $('s-open').href = src; $('s-zoom').style.display = page ? 'none' : ''; $('s-zoom').textContent = '1:1';
+  }
+  drawDock();
+  $('strip').querySelector('.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+function zoomFigure(ev) {                                // whole figure <-> its real pixels, around the point clicked
+  const img = $('stage-body').querySelector('img'), box = $('stage-body').getBoundingClientRect(); if (!img) return;
+  const r = img.getBoundingClientRect(), k = Math.min(r.width / img.naturalWidth, r.height / img.naturalHeight);
+  const x = ev ? (ev.clientX - r.left - (r.width - k * img.naturalWidth) / 2) / k : img.naturalWidth / 2;
+  const y = ev ? (ev.clientY - r.top - (r.height - k * img.naturalHeight) / 2) / k : img.naturalHeight / 2;
+  const actual = img.classList.toggle('actual'); $('s-zoom').textContent = actual ? 'Whole figure' : '1:1';
+  if (actual) $('stage-body').scrollTo(x - box.width / 2, y - box.height / 2);
+}
+function stepFigure(d) {
+  const l = inStep(), k = l.findIndex(i => i.src === dock.open); if (k >= 0) openFigure(l[(k + d + l.length) % l.length].src);
+}
+$('s-prev').onclick = () => stepFigure(-1); $('s-next').onclick = () => stepFigure(1); $('s-close').onclick = () => openFigure(null); $('s-zoom').onclick = () => zoomFigure();
+document.addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || $('login').open || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+  if (e.key === 'f' || e.key === 'F') return setFull(!beforeFull);
+  if (e.key === 'Escape') return dock.open ? openFigure(null) : setFull(false);
+  if (dock.open && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); stepFigure(e.key === 'ArrowLeft' ? -1 : 1); }
+});
+drawDock();
+
 // ------------------------------------------------------------------ map + area
 const map = L.map('map', { zoomControl: true }).setView([45, 5], 4);
+// No animation: Leaflet ignores a new view while another one is still moving (search, then image, when the page opens)
+function fitMap(bounds, options = {}) { map.invalidateSize({ animate: false }); map.fitBounds(bounds, { animate: false, ...options }); }
+new ResizeObserver(() => map.invalidateSize({ animate: false })).observe($('map'));       // a panel was folded
 const base = {
   Map: L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '&copy; OpenStreetMap contributors' }).addTo(map),
   Satellite: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
@@ -342,7 +508,7 @@ function dropOverlay(product) {
 }
 function showOverlay(m, fit = true) {
   const before = overlays.get(m.product);
-  if (before && before.version === m.version) { if (fit) map.fitBounds(before.bounds); return; }
+  if (before && before.version === m.version) { if (fit) fitMap(before.bounds); return; }
   dropOverlay(m.product);
   const box = ([w, s, e, n]) => L.latLngBounds([s, w], [n, e]), group = (d) => d.kind === 'image' ? d.id.split('_')[0] : d.id;
   const first = group(m.layers[0]);
@@ -351,7 +517,7 @@ function showOverlay(m, fit = true) {
       minNativeZoom: d.zmin, maxNativeZoom: d.zmax, maxZoom: 18, zIndex: d.kind === 'mask' ? 20 : 10 }) }));
   const bounds = box(m.layers[0].bounds); m.layers.forEach(d => bounds.extend(box(d.bounds)));
   overlays.set(m.product, { layers, bounds, version: m.version, pixel: m.pixel_m, title: m.date.replace('T', ' ') || m.product });
-  drawOverlays(); if (fit) map.fitBounds(bounds);
+  drawOverlays(); if (fit) fitMap(bounds);
 }
 let fringes = null;                                      // one interferogram at a time on the map: {name, title, layer, bounds}
 function dropFringes() { if (fringes) map.removeLayer(fringes.layer); fringes = null; drawOverlays(); }
@@ -435,7 +601,7 @@ function setAOI(ring, name, fit = true) {
                            : L.circleMarker(latlngs[0], { radius: 8, ...o }); };
   aoiLayer = L.featureGroup([shape({ color: '#fff', weight: 7, opacity: .9, fill: false }),       // white edge: readable on any colour
                              shape({ color: AOI_C, weight: 3, fillOpacity: .12 })]).addTo(map);
-  if (fit) map.fitBounds(aoiLayer.getBounds().pad(ring.length === 1 ? 6 : 0.6), { maxZoom: 13 });
+  if (fit) fitMap(aoiLayer.getBounds().pad(ring.length === 1 ? 6 : 0.6), { maxZoom: 13 });
   const xs = ring.map(p => p[0]), ys = ring.map(p => p[1]);
   $('aoiinfo').innerHTML = `<b>${name}</b><br>lat ${Math.min(...ys).toFixed(3)} … ${Math.max(...ys).toFixed(3)}, ` +
     `lon ${Math.min(...xs).toFixed(3)} … ${Math.max(...xs).toFixed(3)}`;
@@ -455,9 +621,9 @@ $('clear-aoi').onclick = () => { setAOI(null); setDrawMode(null); };
 
 async function newSearch() {
   setAOI(null); setDrawMode(null); $('place').value = ''; $('place-hits').innerHTML = '';
-  [...overlays.keys()].forEach(dropOverlay); dropFringes(); showResults([]); $('rows').innerHTML = '<tr><td colspan="10" class="hint">Search to see results.</td></tr>';
-  $('job').style.display = 'none'; $('gallery').innerHTML = ''; status('');
-  map.setView([45, 5], 4);
+  [...overlays.keys()].forEach(dropOverlay); dropFringes(); dropShips(); showResults([]); memory.set('last', '-'); $('rows').innerHTML = '<tr><td colspan="10" class="hint">Search to see results.</td></tr>';
+  $('job').style.display = 'none'; status('');
+  map.setView([45, 5], 4, { animate: false });
   try { await api('/api/reset', {}); } catch (e) { status(e.message, 'err'); }
   $('place').focus();
 }
@@ -535,7 +701,7 @@ const colour = (p) => p.orbit_direction === 'ASCENDING' ? ASC : (p.orbit_directi
 const pass = (p) => p.orbit_direction === 'ASCENDING' ? 'asc' : (p.orbit_direction === 'DESCENDING' ? 'desc' : '?');
 
 function showResults(products) {
-  state.products = products; state.sel = null; footLayer.clearLayers(); state.layers = [];
+  state.products = products; state.sel = state.extra = null; clearFigures(); drawImages(); $('acq').open = true; footLayer.clearLayers(); state.layers = [];
   state.checked = new Set(); $('check-all').checked = false; updateBulk();
   $('card').style.display = 'none';
   const rows = $('rows'); rows.innerHTML = '';
@@ -557,7 +723,7 @@ function showResults(products) {
   });
   drawTimeline(products);
   const b = footLayer.getLayers().length ? footLayer.getBounds() : null;
-  if (b && aoiLayer) map.fitBounds(b.extend(aoiLayer.getBounds()).pad(0.05));
+  if (b && aoiLayer) fitMap(b.extend(aoiLayer.getBounds()).pad(0.05));
 }
 
 function drawTimeline(products) {
@@ -586,34 +752,78 @@ function drawTimeline(products) {
 }
 
 // ------------------------------------------------------------------ selection, download, focus
-function select(i) {
-  state.sel = i; const p = state.products[i];
+const current = () => state.extra || (state.sel != null ? state.products[state.sel] : null);
+const folder = (name) => name.replace(/\.SAFE$/, '');
+const rowOf = (name) => state.products.findIndex(p => outName(p) === folder(name));       // -1: not in this search
+function markRow(i) {
   document.querySelectorAll('#rows tr').forEach((r, j) => r.classList.toggle('sel', j === i));
   document.querySelectorAll('#timeline circle').forEach((c, j) => c.setAttribute('stroke-width', j === i ? 2.5 : .5));
   state.layers.forEach((l, j) => l && l.setStyle(j === i ? { weight: 4, opacity: 1, fillOpacity: .15 }
     : { weight: 1, opacity: .3, fillOpacity: 0 }));       // the others step back
-  if (state.layers[i]) state.layers[i].bringToFront();
+}
+function select(i) {
+  state.sel = i; state.extra = null; const p = state.products[i];
+  markRow(i); if (state.layers[i]) state.layers[i].bringToFront();
   document.querySelectorAll('#rows tr')[i]?.scrollIntoView({ block: 'nearest' });
-  $('card').style.display = '';
-  $('c-name').textContent = p.name;
-  $('c-info').innerHTML = `${p.date} UTC · ${p.platform} ${p.beam} ${p.product_type} · ${p.polarisation} · ` +
+  fillCard(p, `${p.date} UTC · ${p.platform} ${p.beam} ${p.product_type} · ${p.polarisation} · ` +
     `<span class="${pass(p)}">${p.orbit_direction || '?'}</span>, relative orbit ${p.relative_orbit ?? '?'} · ` +
-    `${(p.size_mb / 1e3).toFixed(1)} GB zipped` + (p.online ? '' : ' · <b>offline archive</b>');
-  $('c-download').disabled = p.downloaded; $('c-download').textContent = p.downloaded ? '✓ Downloaded' : '↓ Download';
-  $('c-focus').disabled = !(p.downloaded && p.focusable) || state.busy.focus;
-  $('c-download').disabled = p.downloaded || state.busy.download;
-  $('c-msg').textContent = '';
-  $('c-why').textContent = !p.focusable ? `Focus: only Level-0 (RAW) products can be focused, this one is ${p.product_type}.`
-    : !p.downloaded ? 'Download it first, then Focus.'
-    : state.busy.focus ? 'A focusing is running: wait for it to finish.'
-    : `Downloaded: ${p.safe || 'in data/'}`;
-  $('c-map').style.display = p.slcs.length ? '' : 'none'; $('c-map').disabled = state.busy.focus;
-  $('c-ships').style.display = p.slcs.length && p.mode !== 'WV' ? '' : 'none'; $('c-ships').disabled = state.busy.focus;
+    `${(p.size_mb / 1e3).toFixed(1)} GB zipped` + (p.online ? '' : ' · <b>offline archive</b>'));
+  return p.slcs.length ? loadFigures(outName(p)) : null;
+}
+function fillCard(p, info) {
+  $('card').style.display = ''; $('c-name').textContent = p.name; $('c-info').innerHTML = info; $('c-msg').textContent = '';
+  if (!state.busy.focus && !state.busy.download) $('job').style.display = 'none';       // a running job stays visible
+  drawImages(); clearFigures(); $('focus-opts').style.display = $('area-opts').style.display = ''; showOptions(p.mode);
+  $('again').open = !p.slcs.length;                      // already focused: the options are folded
+  cardButtons();
+}
+// what can be done with the selected product, now
+function cardButtons() {
+  const p = current(); if (!p) return;
+  const done = p.slcs.length > 0, r = state.result, found = r && r.ships, show = (id, on) => $(id).style.display = on ? '' : 'none';
+  show('c-download', !done); $('c-download').disabled = p.downloaded || state.busy.download; $('c-download').textContent = p.downloaded ? '✓ Downloaded' : '↓ Download';
+  show('again', !p.demo); $('again').firstElementChild.style.display = done ? '' : 'none'; if (!done) $('again').open = true;
+  show('c-focus', true); $('c-focus').textContent = done ? '▶ Focus again' : '▶ Focus'; $('c-focus').disabled = !(p.downloaded && p.focusable) || state.busy.focus;
   $('c-focus').title = p.focusable ? (p.downloaded ? '' : 'download it first') : 'sarfocus focuses Level-0 (RAW) products only';
-  $('c-download').style.display = $('c-focus').style.display = $('focus-opts').style.display = $('area-opts').style.display = '';
-  showOptions(p.mode);
-  $('job').style.display = 'none'; $('gallery').innerHTML = $('viewer').innerHTML = '';
-  if (p.slcs.length) loadFigures(p.name);
+  show('c-map', p.demo ? r && r.map : done || (r && r.map)); $('c-map').disabled = state.busy.focus;
+  show('c-ships', found || (done && !p.demo && p.mode !== 'WV')); $('c-ships').disabled = state.busy.focus;
+  $('c-ships').textContent = found ? `⛴ Show the ${found.ships.features.length} ships` : '⛴ Find ships';
+  show('c-ships-again', found && !p.demo && p.downloaded); $('c-ships-again').disabled = state.busy.focus;
+  $('c-why').textContent = p.demo ? '' : !p.focusable && !p.extra ? `Focus: only Level-0 (RAW) products can be focused, this one is ${p.product_type}.`
+    : !p.downloaded ? (done ? 'The raw product is no longer in data/: the results stay, but it cannot be focused again.' : 'Download it first, then Focus.')
+    : state.busy.focus ? 'A focusing is running: wait for it to finish.' : done ? '' : `Downloaded: ${p.safe || 'in data/'}`;
+}
+
+// ---- images focused before: nothing to compute again
+function drawImages() {
+  const now = current(), name = now && (now.extra ? now.name : outName(now)), list = $('mine-list'); list.innerHTML = '';
+  $('mine').style.display = state.images.length ? '' : 'none'; $('mine-n').textContent = `(${state.images.length})`;
+  state.images.forEach(im => {
+    const b = document.createElement('button'), t = document.createElement('b'), n = document.createElement('div');
+    b.className = 'image' + (im.product === name ? ' on' : ''); n.className = 'hint'; b.title = im.product;
+    t.textContent = im.demo ? `synthetic ${im.mode} · ${im.product.replace(/^S1X_|_RAW$/g, '')}` : `${im.date || im.product} · ${im.platform} ${im.mode}`;
+    const pols = [...new Set(im.slcs.map(f => f.replace(/^slc_|\.npz$/g, '').replace(/_/g, ' ').toUpperCase()))];
+    n.textContent = [pols.join(', '), `made ${new Date(im.made * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`].filter(Boolean).join(' · ');
+    b.append(t, n); b.onclick = () => openImage(im.product); list.append(b);
+  });
+}
+async function openImage(name) {                         // figures, image on the map and ships, as they were
+  const im = state.images.find(q => q.product === folder(name)); if (!im) return;
+  const i = rowOf(im.product); let ready;
+  if (i >= 0 && state.products[i].slcs.length) ready = select(i);
+  else {
+    state.sel = null; markRow(-1);
+    state.extra = { ...im, name: im.product, extra: true, downloaded: !!im.safe, focusable: !!im.safe };
+    fillCard(state.extra, im.demo ? 'Simulated, not a real acquisition.' : `${im.date || '?'} UTC · ${im.platform} ${im.mode} · focused before, not in the current search`);
+    ready = loadFigures(im.product);
+  }
+  memory.set('last', im.product); $('acq').open = false; $('modecard').open = false; foldLeft(); drawImages();
+  let r; try { r = await ready; } catch (e) { return cardError(e.message); }
+  if (r) showOnMap(r);
+}
+function showOnMap(r) {
+  if (r.map && !r.map.outdated) showOverlay(r.map);
+  if (r.ships) showShips(r.ships); else if (ships && folder(ships.product) === folder(r.product)) dropShips();       // focused again: the old ships are gone
 }
 
 // the options that make sense for this mode, and what the focusing will do
@@ -632,49 +842,34 @@ function showOptions(mode) {
 }
 $('only-aoi').onchange = () => state.shownMode && showOptions(state.shownMode);
 
-function showFigures(r) {
-  const v = r.viewers || [], label = (f) => f.split('/').pop().replace(/^slc_|\.html$/g, '').replace(/_/g, ' ').toUpperCase();
-  $('viewer').innerHTML = v.length ? '<b>Full resolution</b> <span class="hint">scroll to zoom, one pixel = one sample</span>' +
-    '<div class="chips">' + v.map((f, k) => `<button data-f="${f}" class="${k ? '' : 'on'}">${label(f)}</button>`).join('') +
-    `<a id="v-open" href="${v[0]}" target="_blank">open in a tab ↗</a></div><iframe src="${v[0]}" title="full resolution image"></iframe>` : '';
-  $('viewer').querySelectorAll('button').forEach(b => b.onclick = () => {
-    $('viewer').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
-    $('viewer').querySelector('iframe').src = $('v-open').href = b.dataset.f; });
-  const file = (f) => f.split('/').pop().split('?')[0];          // without its version, ?v=...
-  $('gallery').innerHTML = r.figures.map(f => `<a href="${f}" target="_blank" title="${file(f)}">` +
-    `<img src="${f}" loading="lazy">${(r.captions || {})[f] || file(f)}</a>`).join('');
+function clearFigures() { state.show++; state.result = null; setFigures('map', []); }
+function showFigures(r) { state.show++; state.result = r; setFigures('map', figureItems(r)); cardButtons(); }
+async function loadFigures(name) {
+  const mine = state.show, r = await api('/api/figures?product=' + encodeURIComponent(name));
+  if (mine !== state.show) return null;                  // something else was selected in the meantime
+  showFigures(r); return r;
 }
 
-async function loadFigures(name) { showFigures(await api('/api/figures?product=' + encodeURIComponent(name))); }
-
-$('c-map').onclick = async () => {
-  const i = state.sel, p = state.products[i]; $('c-msg').textContent = '';
+// a job on the selected image: map or ships. then(result) is called if this image is still the selected one
+const cardBody = () => state.extra ? { product: state.extra.name + '.SAFE' } : { index: state.sel };
+async function imageJob(path, body, then) {
+  const p = current(); $('c-msg').textContent = ''; state.busy.focus = true; cardButtons(); updateBulk();
   try {
-    const r = await api('/api/figures?product=' + encodeURIComponent(p.name));
-    if (r.map && !r.map.outdated) return showOverlay(r.map);
-    state.busy.focus = true; $('c-map').disabled = $('c-focus').disabled = true; updateBulk();      // no map yet, or an old one without the details
-    follow(await api('/api/map', { index: i, height: $('height').value }), async (j) => {
+    follow(await api(path, { ...cardBody(), ...body }), async (j) => {
       state.busy.focus = false; await refreshFlags();
       if (j.state === 'error') return cardError(j.message);
-      if (state.sel === i) showFigures(j.result);
-      if (j.result.map) showOverlay(j.result.map);
+      if (current() && current().name === p.name) { showFigures(j.result); then(j.result); }
     });
-  } catch (e) { state.busy.focus = false; updateBulk(); if (state.sel === i) select(i); cardError(e.message); }
+  } catch (e) { state.busy.focus = false; updateBulk(); cardButtons(); cardError(e.message); }
+}
+$('c-map').onclick = () => {
+  const r = state.result; openFigure(null);
+  if (r && r.map && !r.map.outdated) return showOverlay(r.map);
+  imageJob('/api/map', { height: $('height').value }, (q) => q.map && showOverlay(q.map));      // no map yet, or an old one without the details
 };
-
-$('c-ships').onclick = async () => {
-  const i = state.sel; $('c-msg').textContent = '';
-  try {
-    state.busy.focus = true; $('c-ships').disabled = $('c-map').disabled = $('c-focus').disabled = true; updateBulk();
-    follow(await api('/api/ships', { index: i }), async (j) => {
-      state.busy.focus = false; await refreshFlags();
-      if (j.state === 'error') return cardError(j.message);
-      if (state.sel === i) showFigures(j.result);
-      if (j.result.map && !j.result.map.outdated) showOverlay(j.result.map);
-      if (j.result.ships) { showShips(j.result.ships); toast(`${ships.n} ships: click a circle on the map.`, 'ok'); }
-    });
-  } catch (e) { state.busy.focus = false; updateBulk(); if (state.sel === i) select(i); cardError(e.message); }
-};
+const findShips = () => imageJob('/api/ships', {}, (r) => { openFigure(null); showOnMap(r); if (r.ships) toast(`${ships.n} ships: click a circle on the map.`, 'ok'); });
+$('c-ships-again').onclick = findShips;
+$('c-ships').onclick = () => { if (!(state.result && state.result.ships)) return findShips(); openFigure(null); showOnMap(state.result); };      // found before: only shown
 
 async function ensureLogin() {
   const st = await api('/api/state'); if (st.credentials) return true;
@@ -691,56 +886,67 @@ async function ensureLogin() {
 }
 
 async function follow(job, onDone, at = ['job', 'log']) {     // at: where to show it, [box, log]
-  $(at[0]).style.display = '';
+  $(at[0]).style.display = ''; if (at[0] === 'job') $('logbox').open = true;
   const tick = async () => {
     let j; try { j = await api('/api/jobs/' + job.id); } catch (e) {
       $(at[0] + '-msg').textContent = e.message; if (e.offline) setTimeout(tick, 3000); return; }
-    $(at[0] + '-msg').innerHTML = `<b>${at[0] === 'job' ? j.kind : j.label}</b> ${j.state === 'error' ? '<span class="err">' + j.message + '</span>' : j.message}` +
+    $(at[0] + '-msg').innerHTML = `<b>${j.label}</b> ${j.state === 'error' ? '<span class="err">' + j.message + '</span>' : j.message}` +
       ` <span class="hint">(${j.elapsed} s)</span>`;
     const bar = $(at[0] + '-bar'); bar.classList.toggle('indet', j.state === 'running' && j.progress == null);
     bar.firstElementChild.style.width = (100 * (j.progress ?? (j.state === 'done' ? 1 : 0))) + '%';
     $(at[1]).textContent = j.log.join('\n'); $(at[1]).scrollTop = 1e9;
-    if (j.state === 'running') setTimeout(tick, 1000); else onDone(j);
+    if (j.state === 'running') setTimeout(tick, 1000);
+    else { if (at[0] === 'job' && j.state === 'done') $('logbox').open = false; onDone(j); }
   };
   tick();
 }
 
 async function startDownload(indexes) {
   if (!(await ensureLogin())) return;
-  state.busy.download = true; updateBulk(); $('c-download').disabled = true; $('c-msg').textContent = '';
-  try {
-    const job = await api('/api/download', { indexes });
-    follow(job, async (j) => {
-      state.busy.download = false;
-      await refreshFlags();                              // redraws the card: before the message, or it is erased
-      if (j.state === 'error') cardError(j.message);
-      if (j.state === 'done') toast(indexes.length > 1 ? `${indexes.length} products downloaded.` : 'Downloaded: you can Focus it now.', 'ok');
-    });
-  } catch (e) { state.busy.download = false; updateBulk(); if (state.sel != null) select(state.sel); cardError(e.message); }
+  state.busy.download = true; updateBulk(); cardButtons(); $('c-msg').textContent = '';
+  try { followDownload(await api('/api/download', { indexes })); }
+  catch (e) { state.busy.download = false; updateBulk(); cardButtons(); cardError(e.message); }
+}
+function followDownload(job) {
+  state.busy.download = true;
+  follow(job, async (j) => {
+    state.busy.download = false; await refreshFlags();
+    if (j.state === 'error') return cardError(j.message);
+    const n = (j.result.downloaded || []).length;
+    toast(n > 1 ? `${n} products downloaded.` : 'Downloaded: you can Focus it now.', 'ok');
+  });
 }
 
-async function startFocus(indexes) {
-  state.busy.focus = true; updateBulk(); $('c-focus').disabled = true; $('gallery').innerHTML = $('viewer').innerHTML = ''; $('c-msg').textContent = '';
+async function startFocus(which) {                       // {indexes} or {product}
+  state.busy.focus = true; updateBulk(); cardButtons(); clearFigures(); $('c-msg').textContent = '';
   try {
-    const job = await api('/api/focus', { indexes, count: +$('count').value, pols: $('pols').value,
+    followFocus(await api('/api/focus', { ...which, count: +$('count').value, pols: $('pols').value,
       swaths: $('swaths').value, bursts: $('bursts').value, plots: $('plots').checked,
       ...(state.ring && $('only-aoi').checked ? { ring: state.ring, name: state.aoiName, buffer: $('buffer').value,
-        height: $('height').value, radius_km: state.ring.length === 1 ? +$('radius').value : 0 } : {}) });
-    follow(job, async (j) => {
-      state.busy.focus = false;
-      await refreshFlags();
-      if (j.state === 'error') return cardError(j.message);
-      if (j.state === 'done') {
-        if (state.sel == null || indexes.includes(state.sel)) showFigures(j.result);
-        (j.result.all || [j.result]).forEach(r => r.map && showOverlay(r.map));
-        $($('viewer').innerHTML ? 'viewer' : 'gallery').scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
-    });
-  } catch (e) { state.busy.focus = false; updateBulk(); if (state.sel != null) select(state.sel); cardError(e.message); }
+        height: $('height').value, radius_km: state.ring.length === 1 ? +$('radius').value : 0 } : {}) }));
+  } catch (e) { state.busy.focus = false; updateBulk(); cardButtons(); cardError(e.message); keepFigures(); }
+}
+// after an error: what is still on the disk
+function keepFigures() { const p = current(); if (p && p.slcs.length) loadFigures(p.extra ? p.name : outName(p)).catch(() => {}); }
+// A focusing, a demo, a map or a search of ships, started here or before the page was closed
+function followFocus(job) {
+  state.busy.focus = true; updateBulk(); cardButtons();
+  const card = $('c-name').textContent;                  // what was selected at the start
+  follow(job, async (j) => {
+    state.busy.focus = false; await refreshFlags();
+    if (j.state === 'error') { keepFigures(); return cardError(j.message); }
+    const all = j.result.all || [j.result], last = all[all.length - 1];
+    all.forEach(r => r.map && showOverlay(r.map));
+    memory.set('last', folder(last.product));
+    if ($('c-name').textContent !== card) return toast('Done: it is in "My focused images".', 'ok');       // you are looking at something else
+    await openImage(last.product);
+    if (!last.map && !dock.open) {                       // nothing on the map: show the image itself
+      const i = dock.items.find(q => q.step === 'page') || dock.items.find(q => /^(focus_7_slc|slc_)/.test(file(q.src))); if (i) openFigure(i.src); }
+  });
 }
 
 $('c-download').onclick = () => startDownload([state.sel]);
-$('c-focus').onclick = () => startFocus([state.sel]);
+$('c-focus').onclick = () => startFocus(state.extra ? { product: state.extra.name + '.SAFE' } : { indexes: [state.sel] });
 
 // ---- several products at once
 function checkedList() { return [...state.checked].sort((a, b) => a - b); }
@@ -756,14 +962,10 @@ function updateBulk() {
   const why = pairProblem(ps); $('bulk-ifg').disabled = !!why; $('bulk-ifg').title = why || 'the interferogram of these two images';
   $('check-all').checked = idx.length > 0 && idx.length === state.products.length;
 }
-function bulkCard(title) {
-  document.querySelectorAll('#rows tr').forEach(r => r.classList.remove('sel'));
-  state.sel = null; $('card').style.display = ''; $('gallery').innerHTML = $('viewer').innerHTML = '';
-  $('area-opts').style.display = '';
-  $('c-name').textContent = title; $('c-info').textContent = ''; $('c-why').textContent = ''; $('c-msg').textContent = '';
-  $('c-download').style.display = $('c-focus').style.display = $('c-map').style.display = $('c-ships').style.display = 'none'; $('focus-opts').style.display = '';
-  const modes = [...new Set(checkedList().map(i => state.products[i].mode))];
-  if (modes.length === 1) showOptions(modes[0]);
+function titleCard(title, info = '') {                    // a card for a job, not for one product
+  markRow(-1); state.sel = state.extra = null; clearFigures(); drawImages();
+  $('card').style.display = ''; $('c-name').textContent = title; $('c-info').textContent = info; $('c-why').textContent = $('c-msg').textContent = '';
+  for (const id of ['c-download', 'c-map', 'c-ships', 'c-ships-again', 'again']) $(id).style.display = 'none';
   $('card').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 $('check-all').onchange = (e) => {
@@ -773,25 +975,25 @@ $('check-all').onchange = (e) => {
 };
 $('bulk-dl').onclick = () => {
   const idx = checkedList().filter(i => !state.products[i].downloaded);
-  bulkCard(`Downloading ${idx.length} product(s): #${idx.join(', #')}`); startDownload(idx);
+  titleCard(`Downloading ${idx.length} product(s): #${idx.join(', #')}`); startDownload(idx);
 };
 $('bulk-focus').onclick = () => {
   const idx = checkedList().filter(i => state.products[i].downloaded && state.products[i].focusable);
-  bulkCard(`Focusing ${idx.length} product(s): #${idx.join(', #')}`); startFocus(idx);
+  titleCard(`Focusing ${idx.length} product(s): #${idx.join(', #')}`); startFocus({ indexes: idx });
 };
 
 // the server knows what is on disk: ask it after every job
 async function refreshFlags() {
   try {
-    const st = await api('/api/state');
+    const st = await api('/api/state'); state.images = st.images; drawImages();
+    if (state.extra) { const im = st.images.find(q => q.product === state.extra.name);
+      if (im) Object.assign(state.extra, im, { downloaded: !!im.safe, focusable: !!im.safe }); }
     (st.last_search.products || []).forEach((q, i) => {
       const p = state.products[i]; if (!p || p.name !== q.name) return;
       p.downloaded = q.downloaded; p.safe = q.safe; p.slcs = q.slcs; refreshRow(i);
     });
   } catch (e) { /* keep the page as it is */ }
-  updateBulk();
-  if (state.sel != null) { const keep = $('job').style.display;
-    select(state.sel); $('job').style.display = keep; }
+  updateBulk(); cardButtons();
 }
 
 function refreshRow(i) {
@@ -815,7 +1017,7 @@ function pairProblem(ps) {
 $('bulk-ifg').onclick = () => { ifg.wanted = checkedList().map(i => outName(state.products[i])); showTab(true); };
 
 function showTab(on) {
-  document.body.classList.toggle('ifg', on);
+  document.body.classList.toggle('ifg', on); layout(); openFigure(null); useFigures(on ? 'ifg' : 'map');
   if (on) loadPairs(); else map.invalidateSize();
 }
 $('tab-map').onclick = () => showTab(false); $('tab-ifg').onclick = () => showTab(true);
@@ -870,16 +1072,18 @@ function drawPair(g, p) {
   $('p-go').disabled = state.busy.focus;
   $('p-go').onclick = () => runIfg('/api/ifg', { a: p.a, b: p.b, pol: $('p-pol').value });
 }
+function lockIfg(on) { state.busy.focus = on; $('d-go').disabled = on; if ($('p-go')) $('p-go').disabled = on; updateBulk(); cardButtons(); }
 async function runIfg(path, body) {
-  const lock = (on) => { state.busy.focus = on; $('d-go').disabled = on; if ($('p-go')) $('p-go').disabled = on; updateBulk(); if ($('c-focus')) $('c-focus').disabled = on || !(state.sel != null && state.products[state.sel].downloaded && state.products[state.sel].focusable); };
-  lock(true);
-  try {
-    follow(await api(path, body), async (j) => {
-      lock(false);
-      if (j.state === 'error') return toast(j.message);
-      $('ijob').style.display = 'none'; ifg.pick = [j.result.a, j.result.b]; await loadPairs(); showIfg(j.result.name);
-    }, ['ijob', 'ilog']);
-  } catch (e) { lock(false); toast(e.message); }
+  lockIfg(true);
+  try { followIfg(await api(path, body)); } catch (e) { lockIfg(false); toast(e.message); }
+}
+function followIfg(job) {
+  lockIfg(true);
+  follow(job, async (j) => {
+    lockIfg(false);
+    if (j.state === 'error') return toast(j.message);
+    $('ijob').style.display = 'none'; ifg.pick = [j.result.a, j.result.b]; await loadPairs(); showIfg(j.result.name);
+  }, ['ijob', 'ilog']);
 }
 $('d-go').onclick = () => runIfg('/api/ifg_demo', { bn: $('d-bn').value, days: $('d-days').value, mode: $('d-mode').value, dn: $('d-dn').value });
 
@@ -893,7 +1097,7 @@ function drawMade() {
     b.onclick = (ev) => { ev.stopPropagation(); if (on) { dropFringes(); return drawMade(); }
       dropFringes(); const [w, s, E, north] = m.bounds, box = L.latLngBounds([s, w], [north, E]);
       fringes = { name: m.name, title: t.textContent, layer: L.imageOverlay(m.fringes, box, { pane: 'radar', zIndex: 30 }).addTo(map) };
-      drawOverlays(); drawMade(); showTab(false); map.fitBounds(box); };
+      drawOverlays(); drawMade(); showTab(false); fitMap(box); };
     e.onclick = () => showIfg(m.name); e.append(t, n); if (m.bounds) e.append(b); d.append(e);
   });
 }
@@ -903,7 +1107,7 @@ function showIfg(name) {
   if ($('ifg-view').getAttribute('src') !== m.viewer) $('ifg-view').src = m.viewer;
   const g = ifg.groups.findIndex(q => [m.a, m.b].every(n => q.images.some(i => i.product === n)));
   if (g >= 0) { ifg.group = g; $('net-group').value = g; ifg.pick = [m.a, m.b]; drawNet(); }
-  $('ifg-figs').innerHTML = m.figures.map(f => `<a href="${f}" target="_blank"><img src="${f}" loading="lazy">${m.captions[f]}</a>`).join('');
+  setFigures('ifg', figureItems(m));
   drawMade();
 }
 
@@ -951,24 +1155,18 @@ $('demo').onclick = async () => {
   const key = $('mode').value.toUpperCase(); $('demo').disabled = true;
   try {
     const job = await api('/api/demo', { mode: key });
-    if (state.sel != null) document.querySelectorAll('#rows tr').forEach(r => r.classList.remove('sel'));
-    state.sel = null; $('card').style.display = ''; $('gallery').innerHTML = $('viewer').innerHTML = '';
-    $('area-opts').style.display = 'none';
-    $('c-name').textContent = `synthetic ${key} product`;
-    $('c-info').textContent = 'Simulated echoes with the real timing of the mode, narrow sub-swaths, bright test points: see how each step works before downloading a real product.';
-    $('c-download').style.display = $('c-focus').style.display = $('c-map').style.display = $('focus-opts').style.display = 'none';
-    $('focus-hint').textContent = state.modes[key].focusing;
-    $('card').scrollIntoView({ behavior: 'smooth', block: 'start' });
-    follow(job, (j) => { $('demo').disabled = false; if (j.state === 'done' && state.sel == null) showFigures(j.result); });
-  } catch (e) { $('demo').disabled = false; status(e.message, 'err'); }
+    titleCard(`synthetic ${key} product`, 'Simulated echoes with the real timing of the mode, narrow sub-swaths, bright test points: see how each step works before downloading a real product.');
+    followFocus(job);
+  } catch (e) { status(e.message, 'err'); }
+  $('demo').disabled = false;
 };
 
-// ------------------------------------------------------------------ start: restore the last search
+// ------------------------------------------------------------------ start: restore the last search, the last image, the running jobs
 (async () => {
   try {
     for (const m of (await api('/api/modes')).modes) state.modes[m.key] = m;
     showMode();
-    const st = await api('/api/state'); state.credentials = st.credentials;
+    const st = await api('/api/state'); state.credentials = st.credentials; state.images = st.images; drawImages();
     const ls = st.last_search;
     if (ls && ls.aoi) {
       const g = ls.aoi; const ring = g.type === 'Point' ? [g.coordinates] : g.coordinates[0];
@@ -980,6 +1178,13 @@ $('demo').onclick = async () => {
       showMode(); showResults(ls.products);
       status(`last search restored: ${ls.products.length} acquisitions.`, 'ok');
     }
+    const running = (kind, screen) => st.jobs.find(j => j.kind === kind && j.screen === screen);
+    const focusing = running('focus', 'map'), making = running('focus', 'ifg'), downloading = running('download', 'map');
+    if (focusing) { titleCard(focusing.label, 'Started before this page was opened: it went on without it.'); $('acq').open = false; followFocus(focusing); }
+    else if (memory.get('last') !== '-' && st.images.length)       // '-': New search was pressed
+      await openImage((st.images.find(q => q.product === memory.get('last')) || st.images[0]).product);
+    if (downloading) { if (!current() && !focusing) titleCard(downloading.label); followDownload(downloading); }
+    if (making) { showTab(true); followIfg(making); }
   } catch (e) { status(e.message, 'err'); }
 })();
 </script>
