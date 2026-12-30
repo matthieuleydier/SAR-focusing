@@ -2,7 +2,7 @@
 
     step 0   cut the acquisition into bursts (level0/bursts.py)
     step 1   orbit -> effective velocity, for each burst
-    step 2   range compression, as in Stripmap
+    step 2   remove the constant offset of the receiver (`remove_offset`), then range compression, as in Stripmap
     step 3   beam rotation: Doppler ramp, nominal and measured (steering.py)
     step 4-7 unfold the Doppler, RCMC, azimuth compression, unfold the time (focus.py)
     step 8   stitching: all bursts are computed on the same grid of lines, so each
@@ -53,8 +53,25 @@ class PreparedBurst:
         return (self.line0 + int(ln[0]), self.line0 + int(ln[-1]) + 1) if ln.size else (self.line0, self.line0)
 
 
+def remove_offset(data: np.ndarray, rows=slice(None)) -> complex:
+    """Subtract from a burst, in place, the mean of its samples: the small constant that the receiver adds to every
+    sample (I/Q offset). rows: the pulses really received, the others stay empty. Returns the offset.
+
+    Without this, faint bright bands cross the whole swath, about 3 per burst. The same value at every pulse is a signal
+    with a Doppler of 0, known modulo the PRF. The beam rotates, so the Doppler it looks at runs over 3 to 4 PRF during a
+    burst: each time it meets a multiple of the PRF, the constant is focused as if it came from the ground. In the
+    image, where the Doppler runs with the slope kt, the bands are PRF / kt apart: ~1.0 s = ~7 km in IW1 and IW2.
+    A constant of 13 % of the noise is enough for +1.4 dB on a dark sea (simulated). Land is too bright to show it.
+
+    Echoes have a random phase, so their own mean is almost 0 and nothing of the ground is lost.
+    Stripmap does not go through here: a fixed beam would spread this constant everywhere, without bands."""
+    offset = complex(data[rows].mean(dtype=np.complex128))
+    data[rows] -= np.complex64(offset)
+    return offset
+
+
 def read_burst(l0, burst: Burst, range_window="hamming"):
-    """Decode one burst and compress it in range. Missing pulses become empty rows.
+    """Decode one burst, remove its offset and compress it in range. Missing pulses become empty rows.
     Returns (raw, range-compressed matrix, time of the first pulse, duration of a PRI)."""
     raw = l0.read_echoes(packet_index=burst.packets)
     rows = pulse_rows(l0.headers, burst)
@@ -62,6 +79,8 @@ def read_burst(l0, burst: Burst, range_window="hamming"):
         full = np.zeros((rows[-1] + 1, raw.data.shape[1]), np.complex64)
         full[rows] = raw.data
         raw.data = full
+    raw.extra["offset"] = remove_offset(raw.data, rows)
+    raw.extra["rms"] = float(np.sqrt(np.mean(np.abs(raw.data[rows]) ** 2)))
     rc = rda.range_compress(raw.data, replica_chirp(raw.headers, 0), range_window)
     return raw, rc, float(burst_times(l0.headers, burst)[0])
 
@@ -219,9 +238,11 @@ def focus_tops(product: Level0Product, pols, manifest: dict, clock, swaths=None,
                     del prepared_all[name]
                     continue
             image = np.zeros((last_line - first_line, n_rg), np.complex64)
-            extra = {}
+            extra, offsets, rms = {}, [], []
             for k, (p, b) in enumerate(zip(prepared, mine)):
                 raw, rc, _ = read_burst(l0, b, range_window)
+                offsets.append(raw.extra["offset"])
+                rms.append(raw.extra["rms"])
                 if rc.shape[0] != p.geom.n_az:                 # a pulse more or less than in the first pol
                     fixed = np.zeros((p.geom.n_az, rc.shape[1]), np.complex64)
                     n = min(rc.shape[0], p.geom.n_az)
@@ -246,9 +267,13 @@ def focus_tops(product: Level0Product, pols, manifest: dict, clock, swaths=None,
                 if fig and ip == 0 and name == demo_swath and p is prepared[len(prepared) // 2]:
                     _burst_figures(viz, save, fig, raw, rc, p, taper, clock, slice(lo - shift, hi - shift))
 
+            offset = complex(np.mean(offsets))
+            clock(f"{tag}: constant offset of the receiver removed: {offset.real:+.3f} {offset.imag:+.3f}j, "
+                  f"{100 * abs(offset) / np.median(rms):.1f} % of the echoes")
             slc = _make_slc(image, prepared, product, manifest, mode, pol, name, range_window, azimuth_window,
                             t_grid + first_line * step, col0)
             slc.extra = extra
+            slc.meta["raw_offset_removed"] = [offset.real, offset.imag]
             slc.meta["orbit"] = orbit.pvt_to_meta(pvt)
             slc.meta["range_bandwidth_hz"] = float(np.median(l0.headers["bandwidth_hz"][mine[0].packets]))
             slc.meta["tx_delay_s"] = tx_delay(l0.headers, mine[0].packets)

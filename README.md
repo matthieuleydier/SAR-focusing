@@ -679,7 +679,7 @@ The code is in `src/sarfocus/tops/`:
 | Step | What happens | Module |
 |------|--------------|--------|
 | 0 | Find the bursts of each beam in the packet headers | `level0/bursts.py` |
-| 1-2 | Orbit, velocities, range compression: as in Stripmap | `stripmap/` |
+| 1-2 | Orbit, velocities, range compression: as in Stripmap. Before it, the small constant added by the receiver is removed: it would draw ~3 faint bright bands per burst on a dark sea. **IW and EW images focused before this must be focused again** to lose them | `stripmap/`, `process.py` (`remove_offset`) |
 | 3 | How fast does the beam turn? Known rate of the mode, checked against the Doppler measured in the data | `steering.py` |
 | 4 | Unfold the Doppler: remove the sweep (deramp), zero-pad the spectrum, put the sweep back (reramp) | `focus.py` |
 | 5-6 | RCMC and matched filter: as in Stripmap, over a much wider Doppler band | `focus.py` |
