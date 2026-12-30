@@ -12,6 +12,7 @@ from sarfocus.level0.constants import C_LIGHT, HUFFMAN_CODES
 from sarfocus.modes import MODES, mode_of
 from sarfocus.slc import SLC
 from sarfocus.tops import focus, steering
+from sarfocus.tops.process import read_burst, remove_offset
 
 LAM, V = C_LIGHT / 5.405e9, 7100.0
 
@@ -167,6 +168,37 @@ def test_two_bursts_agree_where_they_overlap():
     assert abs(a) == pytest.approx(abs(b), rel=0.03) and abs(np.angle(a * np.conj(b))) < 0.15
 
 
+def test_constant_offset_makes_bands_and_is_removed():
+    """Noise + the same constant at every pulse: bands where the beam meets a multiple of the PRF, none once removed."""
+    g = burst_geometry("IW1", 456, fdc=0.0)
+    rng = np.random.default_rng(3)
+    noise = ((rng.standard_normal((g.n_az, 456)) + 1j * rng.standard_normal((g.n_az, 456))) / np.sqrt(2)).astype(np.complex64)
+    lines = g.lines()
+    t = lines * g.line_step
+    spacing = g.prf / abs(np.median(g.ks / g.alpha()))
+    assert 0.95 < spacing < 1.05
+    on = np.abs(t - spacing * np.round(t / spacing)) < 0.02                 # where the bands must be
+    off = np.abs(t - spacing * np.round(t / spacing)) > 0.2
+
+    def band_db(x):
+        p = np.mean(np.abs(focus.focus_burst(x, g, lines, 0.75, slice(0, 400))) ** 2, axis=1)
+        return 10 * np.log10(p[on].mean() / p[off].mean())
+
+    clean = band_db(noise)
+    assert abs(clean) < 0.4                                                 # only the chance of the draw
+    dirty = noise + np.complex64(0.2 * np.exp(1j))
+    assert 1.1 < band_db(dirty) - clean < 1.6                               # 10 log10(1 + 0.37): the constant focused alone
+    assert abs(remove_offset(dirty) - 0.2 * np.exp(1j)) < 0.01
+    assert abs(band_db(dirty) - clean) < 0.02
+
+
+def test_offset_leaves_lost_pulses_empty():
+    x = np.full((5, 4), 2 - 1j, np.complex64)
+    x[2] = 0
+    assert remove_offset(x, np.array([0, 1, 3, 4])) == 2 - 1j
+    assert not x.any()
+
+
 def test_interpolator_numpy_equals_numba():
     rng = np.random.default_rng(0)
     x = (rng.standard_normal((5, 60)) + 1j * rng.standard_normal((5, 60))).astype(np.complex64)
@@ -236,6 +268,24 @@ def test_iw_product_with_two_polarisations(demo, tmp_path):
     raw = decode_product(safe, pol="vv", swath="iw3", fig_dir=tmp_path / "l0")
     assert raw.decode_errors == 0 and raw.data.shape[0] == l0.bursts()[2].n_echoes
     assert (tmp_path / "l0" / "l0_0_bursts.png").exists()
+
+
+def test_offset_of_the_receiver_is_removed_from_a_product(demo, monkeypatch):
+    """The same burst, with and without a constant added to its samples: same result."""
+    l0 = Level0Product(demo("IW", ("vv", "vh"))).open("vv")
+    burst = l0.bursts()[0]
+    _, want, _ = read_burst(l0, burst)
+    read = type(l0).read_echoes
+
+    def with_offset(self, *a, **k):
+        raw = read(self, *a, **k)
+        raw.data = raw.data + np.complex64(3 + 4j)
+        return raw
+
+    monkeypatch.setattr(type(l0), "read_echoes", with_offset)
+    raw, got, _ = read_burst(l0, burst)
+    assert abs(raw.extra["offset"] - (3 + 4j)) < 0.2
+    assert np.abs(got - want).max() < 1e-3 * np.abs(want).max()
 
 
 def test_ew_product_some_swaths_from_the_command_line(demo, capsys):

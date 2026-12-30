@@ -78,6 +78,7 @@ The README has the [full layout](README.md#layout). To find your way:
 | Ships: ratio to the sea around (CFAR), no calibration first | A ratio does not depend on the unit. Speckle x waves (K distribution): speckle alone gives ~40 times too many false alarms |
 | Ships: land masked in radar geometry, with its height | A cliff is drawn over the sea, towards the radar: the coastline of a map would leave it unmasked |
 | Ships in IW: average columns, never lines | The Doppler runs with time inside a burst; the correlation between two lines would need a deramp, between two columns not |
+| IW, EW: the mean of each burst is removed from the raw data, not in Stripmap | The rotating beam meets this constant ~3 times per burst: bands. A fixed beam makes no bands, and the validated Stripmap result is left as it is |
 | Known fringes (sea, relief) removed *before* averaging | Otherwise steep slopes look incoherent. `raw()` and `flattened()` put them back |
 
 ## Conventions that are easy to break
@@ -111,7 +112,8 @@ The README has the [full layout](README.md#layout). To find your way:
 | Stripmap focusing, HH | **Validated** on one real Sentinel-1C product (S1, 2026-12-19) against ESA's SLC: coherence 0.906 out of 0.913 possible, orbit within 1.6 m, azimuth within 0.2 m |
 | Range position | -2.34 m remains on that product, unexplained. ESA's "SWST bias" is a suspect, not verified. Don't fit it away |
 | HV and other Stripmap products | Not compared with ESA |
-| IW, EW, WV | Tested on simulated echoes only; no real result has been checked. `compare` handles Stripmap only |
+| IW, EW, WV | Tested on simulated echoes only; no real result has been compared with ESA's. `compare` handles Stripmap only |
+| IW: bands on the sea | On a real S1D image (Gibraltar, 2026-11-01), 3 faint bright bands per burst cycle. The raw data hold a constant (VH: 0.27 count, 5 to 9 % of the echoes), which makes the same bands in a simulation. It is now removed (`remove_offset`). **Not confirmed yet on the refocused image** |
 | Image on the map | Tested on simulated images. **Not confirmed on a real product yet**: look at the "position check" line in the log and at `map_5_check.png` |
 | Interferograms | Tested on simulated pairs, one of them from raw data through our focusing: the tests accept 0.15 rad of mean error at most, 0.35 rad of spread. **No real pair yet** |
 | Interferograms, IW | Tested on simulated pairs: drawn over Briancon, and 3 short IW1 bursts from raw data through our focusing (0.02 rad of slow error at full coherence). One real pair ran on 2026-12-26 (Briancon, S1A 2023-07-20 / 08-01, VV IW1): coherence 0.48, seam corrected to 0.02 rad; not compared with another processor. EW: same code, never tested |
