@@ -256,3 +256,40 @@ def test_ships_of_a_focused_image(server, tmp_path, monkeypatch):
     s = j["result"]["ships"]
     assert len(s["ships"]["features"]) >= 5 and s["chips"]["1"] and any("ships_8" in f for f in j["result"]["figures"])
     assert json.loads(call(base + f"/api/figures?product={name}.SAFE")[1])["ships"]["version"] == s["version"]
+
+
+def test_a_page_opened_again_finds_its_images(server, tmp_path):
+    """Closing the window must not cost a focusing: images in outputs/ are listed, even out of the last search."""
+    base, app = server
+    old, new = "S1C_S1_RAW__0SDH_20261219T171504_20261219T171529_005000_00AB12_9F3C", "S1X_DEMO_IW_RAW"
+    for k, (name, f) in enumerate([(old, "slc_hh.npz"), (new, "slc_vv_iw1.npz"), ("S1X_DEMO_IFG_REF", "slc_hh.npz"), ("empty", "note.txt")]):
+        (tmp_path / "outputs" / name).mkdir(parents=True)
+        (tmp_path / "outputs" / name / f).write_bytes(b"")
+        os.utime(tmp_path / "outputs" / name / f, (1000 + k, 1000 + k))
+    (tmp_path / "data" / f"{old}.SAFE").mkdir(parents=True)
+    a, b = json.loads(call(base + "/api/state")[1])["images"]             # newest first
+    assert (a["product"], a["mode"], a["demo"], a["safe"]) == (new, "IW", True, None)
+    assert (b["product"], b["mode"], b["platform"], b["date"], b["slcs"]) == (old, "SM", "S1C", "2026-12-19 17:15", ["slc_hh.npz"])
+    assert b["safe"].endswith(f"{old}.SAFE")
+
+
+def test_figures_when_the_folder_has_another_id_than_the_catalogue(server, tmp_path):
+    base, _ = server
+    stem = "S1A_IW_RAW__0SDV_20250101T171504_20250101T171529_057187_070A2B_"
+    (tmp_path / "data" / f"{stem}9F3C.SAFE").mkdir(parents=True)
+    fig = tmp_path / "outputs" / f"{stem}9F3C" / "figures" / "focus_1.png"
+    fig.parent.mkdir(parents=True)
+    fig.write_bytes(b"png")
+    r = json.loads(call(base + f"/api/figures?product={stem}1234.SAFE")[1])
+    assert len(r["figures"]) == 1 and "9F3C" in r["figures"][0]
+
+
+def test_a_running_job_is_found_again(server):
+    base, app = server
+    go = threading.Event()
+    job = app.start_job("focus", "a pair", lambda job: go.wait(10) and {}, "ifg")
+    (j,) = json.loads(call(base + "/api/state")[1])["jobs"]
+    assert (j["id"], j["kind"], j["screen"]) == (job.id, "focus", "ifg")
+    go.set()
+    assert wait(base, j)["state"] == "done"
+    assert json.loads(call(base + "/api/state")[1])["jobs"] == []

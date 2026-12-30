@@ -102,6 +102,35 @@ def test_what_can_not_be_a_ship():
     assert [len(v) for v in coast.split_too_large(ships)] == [1, 1]
 
 
+def test_the_brightest_ships_are_not_thrown_away():
+    """Seen on the first real image (Strait of Hormuz): the side lobes of a very bright ship made it 'longer than 600 m'."""
+    from scipy.fft import fft2, ifft2
+    from sarfocus.features.ships import detect_ships
+    from sarfocus.features.ships_demo import add_ship, radar_response
+    from sarfocus.slc import SLC
+    rng, shape, cell = np.random.default_rng(1), (1500, 2400), (13.9, 2.33 / np.sin(np.radians(38)))
+    img = ((rng.standard_normal(shape) + 1j * rng.standard_normal(shape)) / 2**0.5).astype(np.complex64)
+    truth = [(300, 700, 120), (750, 1700, 250), (1200, 700, 330)]
+    for row, col, length in truth:
+        add_ship(img, row, col, length, length / 6, 10, 10**6, cell, rng)          # 60 dB, spread over the ship
+    img = ifft2(fft2(img) * radar_response(shape)).astype(np.complex64)
+    d = detect_ships(SLC(img, {"mode": "IW", "range_pixel_m": 2.33, "azimuth_pixel_m": 13.9, "incidence_deg": [38, 38]}))
+    ok, _ = coast.split_too_large(d.ships)
+    for row, col, length in truth:
+        s = min(ok, key=lambda s: np.hypot((s.row - row) * cell[0], (s.col - col) * cell[1]))
+        assert np.hypot((s.row - row) * cell[0], (s.col - col) * cell[1]) < length / 2
+        assert s.contrast_db > 40 and s.length_m == pytest.approx(length, abs=60)
+
+
+def test_what_is_too_long_is_still_shown(scene, tmp_path, monkeypatch):
+    slc, terrain, _ = scene
+    monkeypatch.setattr(coast, "MAX_SHIP_M", 100.0)
+    found = find_ships(slc, tmp_path, terrain=terrain, plots=False)
+    data = json.loads((tmp_path / "ships" / "ships.json").read_text())
+    assert found["too_large"] and len(data["too_large"]["features"]) == len(found["too_large"])
+    assert len(data["ships"]["features"]) == len(found["ships"])
+
+
 def test_refusals(scene, tmp_path):
     slc, terrain, _ = scene
     with pytest.raises(ValueError, match="terrain"):

@@ -21,7 +21,7 @@ intermediate result and has a plot, so you can *see* what each step does.
 | 5 | SLC products | Amplitude (dB), phase | `sarfocus/slc.py` | ✅ |
 | 10 | On the map | Each pixel of the map is looked up in the radar image, with the orbit and the terrain: north up, over OpenStreetMap | `sarfocus/mapping.py` | ✅ ([below](#putting-the-image-on-the-map)) |
 | 11 | Interferogram | Two dates, one difference of phases: relief, then movement of the ground, with Bn and Bt (SM, IW, EW) | `sarfocus/features/` | ✅ simulated pairs only so far ([below](#two-dates-the-interferogram)) |
-| 12 | Ships | What is too bright to be the sea around it (CFAR) | `sarfocus/features/ships.py`, `coast.py` | ✅ simulated images only so far ([below](#finding-ships)) |
+| 12 | Ships | What is too bright to be the sea around it (CFAR) | `sarfocus/features/ships.py`, `coast.py` | ✅ simulated images, first real one being checked ([below](#finding-ships)) |
 | — | Visualisation | Chirp, every pipeline step (amp + phase), impulse response vs. theory | `sarfocus/viz.py` | ✅ |
 | 1–5 on real data | Stripmap focusing | Orbit → effective velocity, Doppler centroid, squinted RDA on the real echoes, HH/HV SLCs | `sarfocus/stripmap/` | ✅ ([below](#focusing-the-real-product-range-doppler-algorithm)) |
 | 1–9 | IW and EW focusing (TOPS) | The beam rotates: unfold the Doppler, focus each burst, stitch bursts and sub-swaths | `sarfocus/tops/` | ✅ ([below](#the-other-modes-iw-ew-and-wv)), simulated data only so far |
@@ -66,7 +66,16 @@ uv run sarfocus show outputs/<product>/slc_hh.npz   # IW / EW / WV: one file per
 uv run sarfocus app          # opens http://127.0.0.1:8765 in your browser, Ctrl+C to stop
 ```
 
-A page with three columns: the controls, the map, the results.
+A page with the controls on the left, the map in the middle, the results on the right, and the figures in one line under the map:
+
+- **Panels**: the small tab on the edge of a panel folds or opens it, its border can be dragged (double-click: usual width). The left panel is
+  only useful at the start: it folds by itself when an image opens, until you fold or open it yourself; then the app keeps your choice.
+- **Figures**: click one to see it large over the map, click it again (or *Esc*) to go back. ← → go to the next one, a click on the large figure
+  shows its real pixels, and the buttons above the line keep one step only (raw echoes, focusing, map, ships).
+- **Full screen**: the button at the bottom right, or the *F* key. The panels come back when you leave.
+- **Nothing to compute again**: *My focused images* lists everything already in `outputs/`, even if it is not in the current search. One click brings
+  back the figures, the image on the map and the ships. The last image opens with the page. If you close the page during a focusing, it goes on
+  and the page finds it again, as long as `sarfocus app` still runs in the terminal; stopping the terminal stops the job.
 
 1. **Where**: type a place and press *Enter* or *Find* (other places with the same name are listed
    below the box, click one to switch), or *Draw a box* (click and drag on the map), or
@@ -84,7 +93,7 @@ A page with three columns: the controls, the map, the results.
    the results and the selection.
 5. **Download** (asks for your CDSE login once if it is not in the environment / `~/.netrc`;
    kept in memory only), then **Focus**: progress bar, the step-by-step log, and every figure of
-   the focusing in a gallery, with a caption. **Only my area** (ticked) focuses the area drawn on the
+   the focusing in the line under the map, with a caption. **Only my area** (ticked) focuses the area drawn on the
    map plus a buffer, and the image opens in a viewer where you can zoom down to the single pixel.
    Without it, the options follow the mode: number of echoes in
    Stripmap, sub-swaths and bursts in IW / EW, vignettes in WV. Under the buttons, a line says
@@ -101,12 +110,13 @@ again and it asks Copernicus for the missing part only (if the server can't do t
    this existed, the **On the map** button does it (no need to focus again).
 
 7. **Find ships**: once focused, this button masks the land and draws the [ships](#finding-ships) on the map; click a circle for its picture.
+   Once done, the same button only shows them again; ↻ next to it searches again.
 
 8. **Interferograms** have [their own screen](#two-dates-the-interferogram) (button at the top left), so the map stays readable.
 
 The page talks to a small server on your own computer only (127.0.0.1); it uses the same
 functions as the commands below, and the same `data/` and `outputs/` folders, so you can mix both.
-The last search is restored when you reopen the page.
+The last search and the last image are restored when you reopen the page.
 
 ### Choosing the area: `sarfocus search WHERE`
 
@@ -421,16 +431,18 @@ a ship shows its picture; `ships.geojson` opens in QGIS. A block of 7000 x 21000
 
 The code: `features/ships.py` (detector), `coast.py` (land, positions), `ships_demo.py`, `ships_viz.py`, `ships_export.py`.
 
-- **Simulated images only.** The brightness of the sea and of the ships is invented, and the waves follow the law the detector supposes: this shows that the
+- **Checked on simulated images only.** The brightness of the sea and of the ships is invented, and the waves follow the law the detector supposes: this shows that the
   detector is right, not how well it works on a real sea.
 - **IW** was tested on raw echoes simulated by us (five ships, three short bursts: positions within 12 m). Our IW focusing has never been compared with ESA's; EW: same
   code, never tested.
 - **Close to the coast**: ships in a harbour or in the margin are lost with the land (one of the eight in the demo); land below 0.5 m is not known by the
-  terrain model. Detections less than 500 m from land are in yellow: check them first. Groups longer than 600 m are thrown away.
+  terrain model. Detections less than 500 m from land are in yellow: check them first. Groups longer than 600 m are not counted as ships: they are in
+  dashed purple on the map.
 - Bright land can come back as ghosts on the sea too: not flagged.
 - Buoys, platforms and wind turbines are bright too: they are in the list.
 - No calibration is needed: only the ratio to the surroundings counts.
-- The size is approximate, and too big for the width (a ship is only a few pixels wide).
+- The size is that of the pixels less than 20 dB below the brightest one: with all the bright pixels, the side lobes of a very bright ship made it hundreds of
+  metres too long, and the largest ships of the first real image (Strait of Hormuz) were thrown away. It stays approximate, and too big for the width (a ship is only a few pixels wide).
 - A moving ship appears at the wrong place along the track, often by hundreds of metres: its position on the map is wrong by
   as much. Neither simulated nor corrected.
 

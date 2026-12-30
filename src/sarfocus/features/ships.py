@@ -58,6 +58,7 @@ from scipy.special import gammaincinv
 PFA = 1e-6                 # of a pixel, to start a detection
 PFA_GROW = 1e-3            # its neighbours only need this much: they are next to something bright
 GUARD_M, RING_M = 150.0, 400.0      # half sides of the hole and of the ring, on the ground
+SIZE_DB = 20.0             # the size of a ship: its pixels less than this below its brightest one (side lobes are lower)
 MIN_WATER = 0.2            # share of the ring that must be sea, else the pixel is not tested
 
 
@@ -283,17 +284,22 @@ def detect_ships(slc, pfa: float = PFA, looks: tuple[int, int] | None = None, wa
 
 
 def measure(labels, ratio, looks, cell) -> list[Ship]:
-    """Position and size of each group: the box around it, turned along its long axis."""
+    """Position and size of each group: the box around it, turned along its long axis.
+
+    Not of the whole group: a ship 45 dB above the sea has side lobes (the cross around a bright point) that are 25 dB
+    weaker than itself, but still 20 dB above the sea. They would make it hundreds of metres too long."""
     ships = []
     for k, box in enumerate(find_objects(labels), 1):
         y, x = np.nonzero(labels[box] == k)
         y, x = y + box[0].start, x + box[1].start
         w = ratio[y, x]
+        pixels, body = y.size, w >= w.max() / 10 ** (SIZE_DB / 10)
+        y, x, w = y[body], x[body], w[body]
         p = np.stack([y * cell[0], x * cell[1]])
         _, axes = np.linalg.eigh(np.cov(p) if y.size > 1 else np.eye(2))
         side = np.ptp(axes.T @ p, axis=1) + np.mean(cell)                      # + 1 pixel: from edge to edge
         row, col = (float((v * w).sum() / w.sum() * n + (n - 1) / 2) for v, n in ((y, looks[0]), (x, looks[1])))
-        ships.append(Ship(row, col, float(side.max()), float(side.min()), float(10 * np.log10(w.max())), int(y.size)))
+        ships.append(Ship(row, col, float(side.max()), float(side.min()), float(10 * np.log10(w.max())), int(pixels)))
     return ships
 
 
