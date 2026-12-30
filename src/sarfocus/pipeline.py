@@ -629,6 +629,71 @@ def run_ifg_demo(ws, bn: float = 150.0, days: float = 12.0, plots: bool = True, 
     return out
 
 
+def find_ships(slc, out_dir, safe=None, terrain=None, pfa: float = 1e-6, margin_m: float | None = None, plots: bool = True, truth=None) -> dict:
+    """The ships of a Stripmap image: land masked with the terrain, CFAR, positions. Writes out_dir/ships/ (index.html, ships.geojson)
+    and, with plots=True, figures/ships_4, 7, 8, 9. truth: the simulated ships, for the figures. `safe`: see map_product.
+    Returns {"ships", "positions" (lon, lat), "to_land_m", "too_large", "detection", "page"}."""
+    from . import mapping
+    from .features import coast, ships_viz
+    from .features.ships import detect_ships
+    from .features.ships_export import write_ships
+    clock = _Clock()
+    slc = slc if isinstance(slc, SLC) else SLC.load(slc)
+    mode = slc.meta.get("mode", "SM")
+    if mode != "SM":
+        raise ValueError(f"ships are searched in Stripmap (SM) images only for now, not in {mode}: its running Doppler is not handled yet")
+    out_dir = Path(out_dir)
+    fig = out_dir / "figures"
+    fig.mkdir(parents=True, exist_ok=True)
+    for old in fig.glob("ships_*.png"):
+        old.unlink()
+    radar = mapping.RadarGrid.from_slc(slc, safe)
+    bounds = mapping.map_bounds(radar, terrain)
+    terrain = terrain or mapping.terrain_for_map(bounds)
+    mask = coast.land_mask(slc, terrain, radar, coast.MARGIN_M if margin_m is None else margin_m)
+    clock(f"land: {100 * mask.land.mean():.0f} % of the image, {100 * (~mask.water).mean():.0f} % masked with the margin of {mask.margin_m:.0f} m")
+    if not mask.water.any():
+        raise ValueError("there is no sea in this image: nothing to search")
+    looks = (2, 2)
+    d = detect_ships(slc, pfa=pfa, looks=looks, water=mask.water_for([n // k for n, k in zip(slc.shape, looks)], looks))
+    clock(f"sea: {looks[0] * looks[1]} pixels averaged are worth {d.law.enl:.1f} looks, waves nu = {d.law.nu:.1f}; threshold "
+          f"{d.threshold:.1f} x the sea around, {d.tested * pfa:.1f} false pixels expected")
+    ships, large = coast.split_too_large(d.ships)
+    ships.sort(key=lambda s: -s.contrast_db)
+    positions = [coast.locate(radar, s.row, s.col) for s in ships]
+    far = [mask.distance_at(s.row, s.col) for s in ships]
+    clock(f"{len(ships)} ships, {sum(v < 500 for v in far)} of them less than 500 m from land (check these first)"
+          + (f"; {len(large)} bright groups longer than {coast.MAX_SHIP_M:.0f} m thrown away: land that the terrain does not know?" if large else ""))
+    for k, (s, (lon, lat), v) in enumerate(zip(ships[:20], positions, far), 1):
+        log.info(f"  {k:3d}: {lat:9.5f}, {lon:10.5f}   ~{s.length_m:4.0f} m   {s.contrast_db:5.1f} dB" + (f"   {v:.0f} m from land" if v < 500 else ""))
+    if len(ships) > 20:
+        log.info(f"  ... and {len(ships) - 20} more in ships.geojson")
+    page = write_ships(out_dir / "ships", d, ships, positions, far, bounds, f"{slc.meta.get('product', '')} {slc.pol.upper()}")
+    if plots:
+        naive = detect_ships(slc, pfa=pfa, looks=looks).ships if truth is not None else None
+        _save(ships_viz.plot_tail(d), fig / "ships_4_tail.png")
+        _save(ships_viz.plot_land(d, mask, ships, naive), fig / "ships_7_land.png")
+        g = mapping.geocode_slc(slc, terrain, safe=safe, grid=mapping.choose_grid(slc, bounds, None, 6e6))
+        _save(ships_viz.plot_map(g, positions, far, truth), fig / "ships_8_map.png")
+        _save(ships_viz.plot_chips(d, ships, positions, far), fig / "ships_9_chips.png")
+    clock(f"map of the ships: {page}")
+    return {"ships": ships, "positions": positions, "to_land_m": far, "too_large": large, "detection": d, "mask": mask, "page": page}
+
+
+def run_coast_demo(ws, pfa: float = 1e-6, plots: bool = True) -> Path:
+    """`sarfocus ships --demo coast`: eight ships around Ischia, drawn from its real terrain (needs internet)."""
+    from .features.ships import score
+    from .features.ships_demo import simulate_coast
+    log.info("simulating a radar image of Ischia (Italy) from its real terrain, with ships around it...")
+    slc, terrain, truth = simulate_coast()
+    out = ws.output_dir("S1X_DEMO_COAST")
+    map_product({"hh": slc}, out, terrain=terrain, plots=False)
+    found = find_ships(slc, out, terrain=terrain, pfa=pfa, plots=plots, truth=truth)
+    r = score(found["ships"], truth, slc)
+    log.info(f"simulated ships found: {len(r['found'])} of {len(truth)}, false alarms: {len(r['false'])}")
+    return out
+
+
 def run_ships_demo(ws, pfa: float = 1e-6, wind_db: float | None = None, plots: bool = True) -> Path:
     """`sarfocus ships --demo`: a simulated sea with known ships -> ships.json and figures/ships_*.png. Returns the folder."""
     from .features import ships_demo, ships_viz
@@ -741,6 +806,9 @@ CAPTIONS = [
     ("ships_4", "Ships, 4: where to put the threshold?"),
     ("ships_5", "Ships, 5: from bright pixels to a ship"),
     ("ships_6", "Ships, 6: found, missed, false alarms"),
+    ("ships_7", "Ships, 7: where is the land in the radar image?"),
+    ("ships_8", "Ships, 8: where are they on the map?"),
+    ("ships_9", "Ships, 9: do they look like ships?"),
     ("compare_0", "Our image against ESA's: every test at a glance"),
     ("compare_1", "Against ESA's: is every pixel in the right place?"),
     ("compare_2", "Against ESA's: coherence and phase difference"),

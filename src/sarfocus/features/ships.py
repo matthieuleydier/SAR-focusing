@@ -34,7 +34,10 @@ L is measured on the speckle (pixels are finer than the resolution, so 4 average
 
 A second pass removes from the rings what the first pass found, so that a big ship does not hide a small one next to it.
 
-What is NOT done: land is not masked here (give `water`: a coast is much brighter than the sea and would be full of "ships");
+Land is much brighter than the sea and would be full of "ships": coast.py makes the mask (`water`), and gives each ship its
+longitude and latitude.
+
+What is NOT done:
 one nu for the whole image (in the demo, up to ~2 times more false alarms
 than asked in the wind); the mean of the ring is taken as exact (it holds thousands of pixels). A buoy, a wind
 turbine or a platform is bright too: the detector finds bright objects, it does not know what they are. A ship that moves

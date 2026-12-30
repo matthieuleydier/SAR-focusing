@@ -124,4 +124,4 @@ def test_the_demo_command(tmp_path, monkeypatch):
     assert len(list((out / "figures").glob("ships_*.png"))) == 6
     got = json.loads((out / "ships.json").read_text())
     assert len(got["simulated_ships"]) == len(FLEET) and got["ships"]
-    assert main(["ships"]) == 1                                                # a real image: not before land is masked
+    assert main(["ships"]) == 1                                                # no product at all
