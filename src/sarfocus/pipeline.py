@@ -675,7 +675,7 @@ def find_ships(slcs, out_dir, safe=None, terrain=None, pfa: float = 1e-6, margin
         clock(f"{name}sea: {looks[0]} x {looks[1]} pixels averaged are worth {d.law.enl:.1f} looks, waves nu = {d.law.nu:.1f}; threshold "
               f"{d.threshold:.1f} x the sea around, {d.tested * pfa:.1f} false pixels expected")
         found, too_large = coast.split_too_large(d.ships)
-        large += too_large
+        large += [(v, coast.locate(radar, v.row, v.col), mask.distance_at(v.row, v.col), key or None) for v in too_large]
         ghosts = coast.find_ghosts(found, s.meta) if "v_eff_m_s" in s.meta else [None] * len(found)
         rows += [(v, coast.locate(radar, v.row, v.col), mask.distance_at(v.row, v.col), chip(d, v), key or None, found[g] if g is not None else None)
                  for v, g in zip(found, ghosts)]
@@ -700,7 +700,7 @@ def find_ships(slcs, out_dir, safe=None, terrain=None, pfa: float = 1e-6, margin
     ghosts = [next((k for k, s in enumerate(ships) if s is r[5]), None) for r in rows]
     clock(f"{len(ships)} detections, {sum(v < 500 for v in far)} of them less than 500 m from land (check these first)"
           + (f", {sum(g is not None for g in ghosts)} perhaps ghosts of very bright ships" if any(g is not None for g in ghosts) else "")
-          + (f"; {len(large)} bright groups longer than {coast.MAX_SHIP_M:.0f} m thrown away: land that the terrain does not know?" if large else ""))
+          + (f"; {len(large)} bright groups longer than {coast.MAX_SHIP_M:.0f} m are not counted (dashed purple on the map): land that the terrain does not know?" if large else ""))
     for k, (s, (lon, lat), v, g) in enumerate(zip(ships[:20], positions, far, ghosts), 1):
         log.info(f"  {k:3d}: {lat:9.5f}, {lon:10.5f}   ~{s.length_m:4.0f} m   {s.contrast_db:5.1f} dB" + (f"   {v:.0f} m from land" if v < 500 else "")
                  + (f"   ghost of {g + 1}?" if g is not None else ""))
@@ -708,12 +708,13 @@ def find_ships(slcs, out_dir, safe=None, terrain=None, pfa: float = 1e-6, margin
         log.info(f"  ... and {len(ships) - 20} more in ships.geojson")
     first = next(iter(peek.values())).meta
     page = write_ships(out_dir / "ships", as_geojson(ships, positions, far, ghosts, sources), chips, bounds,
-                       f"{first.get('product', '')} {first.get('polarisation', '').upper()}")
+                       f"{first.get('product', '')} {first.get('polarisation', '').upper()}",
+                       as_geojson(*([r[k] for r in large] for k in range(3)), sources=[r[3] for r in large]))
     if plots:
         _save(ships_viz.plot_map(shown, positions, far, truth, ghosts), fig / "ships_8_map.png")
         _save(ships_viz.plot_chips(chips, ships, positions, far, ghosts), fig / "ships_9_chips.png")
     clock(f"map of the ships: {page}")
-    return {"ships": ships, "positions": positions, "to_land_m": far, "ghosts": ghosts, "sources": sources, "too_large": large, "page": page}
+    return {"ships": ships, "positions": positions, "to_land_m": far, "ghosts": ghosts, "sources": sources, "too_large": [r[0] for r in large], "page": page}
 
 
 def images_for_ships(out_dir, pol: str | None = None) -> dict:

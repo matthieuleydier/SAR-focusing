@@ -21,7 +21,7 @@ intermediate result and has a plot, so you can *see* what each step does.
 | 5 | SLC products | Amplitude (dB), phase | `sarfocus/slc.py` | ✅ |
 | 10 | On the map | Each pixel of the map is looked up in the radar image, with the orbit and the terrain: north up, over OpenStreetMap | `sarfocus/mapping.py` | ✅ ([below](#putting-the-image-on-the-map)) |
 | 11 | Interferogram | Two dates, one difference of phases: relief, then movement of the ground, with Bn and Bt (SM, IW, EW) | `sarfocus/features/` | ✅ simulated pairs only so far ([below](#two-dates-the-interferogram)) |
-| 12 | Ships | What is too bright to be the sea around it (CFAR) | `sarfocus/features/ships.py`, `coast.py` | ✅ simulated images only so far ([below](#finding-ships)) |
+| 12 | Ships | What is too bright to be the sea around it (CFAR) | `sarfocus/features/ships.py`, `coast.py` | ✅ simulated images, first real one being checked ([below](#finding-ships)) |
 | — | Visualisation | Chirp, every pipeline step (amp + phase), impulse response vs. theory | `sarfocus/viz.py` | ✅ |
 | 1–5 on real data | Stripmap focusing | Orbit → effective velocity, Doppler centroid, squinted RDA on the real echoes, HH/HV SLCs | `sarfocus/stripmap/` | ✅ ([below](#focusing-the-real-product-range-doppler-algorithm)) |
 | 1–9 | IW and EW focusing (TOPS) | The beam rotates: unfold the Doppler, focus each burst, stitch bursts and sub-swaths | `sarfocus/tops/` | ✅ ([below](#the-other-modes-iw-ew-and-wv)), simulated data only so far |
@@ -421,16 +421,18 @@ a ship shows its picture; `ships.geojson` opens in QGIS. A block of 7000 x 21000
 
 The code: `features/ships.py` (detector), `coast.py` (land, positions), `ships_demo.py`, `ships_viz.py`, `ships_export.py`.
 
-- **Simulated images only.** The brightness of the sea and of the ships is invented, and the waves follow the law the detector supposes: this shows that the
+- **Checked on simulated images only.** The brightness of the sea and of the ships is invented, and the waves follow the law the detector supposes: this shows that the
   detector is right, not how well it works on a real sea.
 - **IW** was tested on raw echoes simulated by us (five ships, three short bursts: positions within 12 m). Our IW focusing has never been compared with ESA's; EW: same
   code, never tested.
 - **Close to the coast**: ships in a harbour or in the margin are lost with the land (one of the eight in the demo); land below 0.5 m is not known by the
-  terrain model. Detections less than 500 m from land are in yellow: check them first. Groups longer than 600 m are thrown away.
+  terrain model. Detections less than 500 m from land are in yellow: check them first. Groups longer than 600 m are not counted as ships: they are in
+  dashed purple on the map.
 - Bright land can come back as ghosts on the sea too: not flagged.
 - Buoys, platforms and wind turbines are bright too: they are in the list.
 - No calibration is needed: only the ratio to the surroundings counts.
-- The size is approximate, and too big for the width (a ship is only a few pixels wide).
+- The size is that of the pixels less than 20 dB below the brightest one: with all the bright pixels, the side lobes of a very bright ship made it hundreds of
+  metres too long, and the largest ships of the first real image (Strait of Hormuz) were thrown away. It stays approximate, and too big for the width (a ship is only a few pixels wide).
 - A moving ship appears at the wrong place along the track, often by hundreds of metres: its position on the map is wrong by
   as much. Neither simulated nor corrected.
 

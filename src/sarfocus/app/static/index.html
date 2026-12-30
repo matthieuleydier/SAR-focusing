@@ -370,7 +370,15 @@ function showShips(s) {
         (s.chips[p.id] ? `<img alt="radar picture" style="display:block; width:200px; height:200px; margin-top:4px; image-rendering:pixelated" ` +
           `src="data:image/png;base64,${s.chips[p.id]}">${s.chip_m} m wide, radar geometry` : '')).addTo(layer);
   });
-  ships = { product: s.product, n: s.ships.features.length, layer: layer.addTo(map) }; drawOverlays();
+  const long = (s.too_large || { features: [] }).features;
+  long.forEach(f => {
+    const p = f.properties, [lon, lat] = f.geometry.coordinates;
+    L.circleMarker([lat, lon], { pane: 'ships', radius: 11, weight: 2, dashArray: '4 4', fillOpacity: 0, color: '#c26bff' })
+      .bindPopup(`<b>too long to be a ship</b>: about ${p.length_m} m<br>${p.contrast_db} dB above the sea<br>land that the terrain model does not know?`).addTo(layer);
+  });
+  const all = s.ships.features.map(f => f.properties);
+  ships = { product: s.product, n: all.length, near: all.filter(p => !p.ghost_of && p.to_land_m !== null && p.to_land_m < 500).length,
+            ghosts: all.filter(p => p.ghost_of).length, long: long.length, layer: layer.addTo(map) }; drawOverlays();
 }
 function drawOverlays() {
   const some = overlays.size > 0 || fringes || ships;
@@ -408,7 +416,9 @@ function drawOverlays() {
     const h = document.createElement('div'), name = document.createElement('span'), x = document.createElement('button'); h.className = 'date'; h.title = ships.product;
     name.textContent = `${ships.n} ships`; x.textContent = '×'; x.title = 'remove from the map'; x.onclick = dropShips;
     h.append(name, x); d.append(h);
-    d.insertAdjacentHTML('beforeend', '<div class="hint">click a circle. yellow: near land, check it; grey: perhaps a ghost</div>');
+    d.insertAdjacentHTML('beforeend', '<div class="hint">click a circle. ' + [
+      `<b style="color:#ff6a1f">orange</b>: open sea (${ships.n - ships.near - ships.ghosts})`, `<b style="color:#b39b00">yellow</b>: less than 500 m from land, check it (${ships.near})`,
+      `<b style="color:#80868b">grey</b>: perhaps a ghost (${ships.ghosts})`, `<b style="color:#a040e0">dashed purple</b>: too long to be a ship, not counted (${ships.long})`].join('; ') + '</div>');
   }
   fade();
 }
