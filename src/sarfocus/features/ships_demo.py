@@ -49,6 +49,21 @@ def waves(shape, cell, nu: float, size_m: float, rng) -> np.ndarray:
     return np.interp(g / g.std(), np.linspace(-6, 6, 2001), gammaincinv(nu, p) / nu).astype(np.float32)
 
 
+def add_ship(img, row, col, length, width, heading, power, cell, rng):
+    """Bright points in a rectangle; the sum of their |amplitude|^2 is `power`. heading: from the track, in degrees."""
+    m = max(4, round(length / 5))
+    u, v = rng.uniform(-0.5, 0.5, m) * length, rng.uniform(-0.5, 0.5, m) * width
+    u[:2] = -0.45 * length, 0.45 * length                                      # bow and stern
+    a = np.radians(heading)
+    i = np.rint(row + (u * np.cos(a) - v * np.sin(a)) / cell[0]).astype(int)
+    j = np.rint(col + (u * np.sin(a) + v * np.cos(a)) / cell[1]).astype(int)
+    share = rng.exponential(1.0, m) + 0.2
+    share *= 0.7 / share.sum()
+    share[2] += 0.3
+    ok = (i >= 0) & (i < img.shape[0]) & (j >= 0) & (j < img.shape[1])
+    np.add.at(img, (i[ok], j[ok]), (np.sqrt(power * share) * np.exp(2j * np.pi * rng.uniform(size=m)))[ok].astype(np.complex64))
+
+
 def simulate_sea(fleet=None, shape=(3000, 3000), nu: float = WAVES_NU, calm_db: float = CALM_DB, wind_db: float = WIND_DB,
                  seed: int = 0) -> tuple[SLC, list[dict]]:
     """The image, and the list of the ships that are really in it."""
@@ -73,21 +88,37 @@ def simulate_sea(fleet=None, shape=(3000, 3000), nu: float = WAVES_NU, calm_db: 
     ships = np.random.default_rng([seed, 1])
     for across, along, length, width, heading in fleet:
         row, col = along * (n - 1), across * (k - 1)
-        m = max(4, round(length / 5))
-        u, v = ships.uniform(-0.5, 0.5, m) * length, ships.uniform(-0.5, 0.5, m) * width
-        u[:2] = -0.45 * length, 0.45 * length                                  # bow and stern
-        a = np.radians(heading)
-        i = np.rint(row + (u * np.cos(a) - v * np.sin(a)) / AZ_M).astype(int)
-        j = np.rint(col + (u * np.sin(a) + v * np.cos(a)) / dx).astype(int)
-        share = ships.exponential(1.0, m) + 0.2
-        share *= 0.7 / share.sum()
-        share[2] += 0.3
         rcs = length**2 / 10
-        ok = (i >= 0) & (i < n) & (j >= 0) & (j < k)
-        np.add.at(img, (i[ok], j[ok]), (np.sqrt(rcs * share) * np.exp(2j * np.pi * ships.uniform(size=m)))[ok].astype(np.complex64))
+        add_ship(img, row, col, length, width, heading, rcs, (AZ_M, dx), ships)
         truth.append({"row": row, "col": col, "length_m": length, "width_m": width, "heading_deg": heading, "rcs_m2": rcs,
                       "sea_db": float(wind[int(row), int(col)])})
     img = ifft2(fft2(img, workers=-1, overwrite_x=True) * radar_response(shape), workers=-1, overwrite_x=True)
     meta = {"product": "S1X_DEMO_SHIPS", "mode": "SM", "polarisation": "vv", "wavelength_m": 0.05546576, "range_pixel_m": RG_M,
             "azimuth_pixel_m": AZ_M, "incidence_deg": [INCIDENCE] * 2, "looks": [1, 1], "simulated": True}
     return SLC(img.astype(np.complex64), meta), truth
+
+
+# ----------------------------------------------------------------------------- the same around a real island
+#               lon, lat, length, width [m], heading [deg from the track]
+COAST_FLEET = [(13.8570, 40.7580, 180, 28, 40), (13.8530, 40.7000, 90, 15, 100), (13.9000, 40.7665, 60, 12, 80), (13.9560, 40.7640, 40, 9, 20),
+               (13.8950, 40.6935, 25, 7, 60), (13.9300, 40.6930, 15, 5, 0), (13.9720, 40.7180, 120, 20, 10), (13.8480, 40.7300, 30, 8, 150)]
+
+
+def simulate_coast(terrain=None, fleet=None, seed: int = 0):
+    """Ischia, from its real terrain (mapping_demo.py), with ships placed by longitude and latitude.
+    Returns (SLC, terrain, ships). The sea has no waves and no wind front here: only the land and the positions are tested."""
+    from ..catalog.geoid import geoid_height
+    from ..geocode import ground_to_radar
+    from ..mapping import RadarGrid, ground_pixel
+    from ..mapping_demo import simulate_place
+    slc, terrain, _ = simulate_place(terrain=terrain, seed=seed)
+    radar, cell = RadarGrid.from_slc(slc), ground_pixel(slc)
+    rng, truth = np.random.default_rng([seed, 2]), []
+    sea = 0.02 * (cell[0] * cell[1] / 9) + 0.005                               # mean power of a sample of sea in simulate_place
+    for lon, lat, length, width, heading in COAST_FLEET if fleet is None else fleet:
+        t, r, _ = ground_to_radar(radar.orbit, lon, lat, float(geoid_height(lon, lat)))
+        row, col = (float(v[0]) for v in radar.pixel(t, r))
+        add_ship(slc.data, row, col, length, width, heading, sea * length**2 / 3, cell, rng)
+        truth.append({"row": row, "col": col, "lon": lon, "lat": lat, "length_m": length, "width_m": width, "heading_deg": heading})
+    slc.meta.update(product="S1X_DEMO_COAST", simulated=True)
+    return slc, terrain, truth

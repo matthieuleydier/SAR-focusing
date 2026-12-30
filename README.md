@@ -21,7 +21,7 @@ intermediate result and has a plot, so you can *see* what each step does.
 | 5 | SLC products | Amplitude (dB), phase | `sarfocus/slc.py` | ✅ |
 | 10 | On the map | Each pixel of the map is looked up in the radar image, with the orbit and the terrain: north up, over OpenStreetMap | `sarfocus/mapping.py` | ✅ ([below](#putting-the-image-on-the-map)) |
 | 11 | Interferogram | Two dates, one difference of phases: relief, then movement of the ground, with Bn and Bt (SM, IW, EW) | `sarfocus/features/` | ✅ simulated pairs only so far ([below](#two-dates-the-interferogram)) |
-| 12 | Ships | What is too bright to be the sea around it (CFAR) | `sarfocus/features/ships.py` | ✅ simulated sea only so far ([below](#finding-ships)) |
+| 12 | Ships | What is too bright to be the sea around it (CFAR) | `sarfocus/features/ships.py`, `coast.py` | ✅ simulated images only so far ([below](#finding-ships)) |
 | — | Visualisation | Chirp, every pipeline step (amp + phase), impulse response vs. theory | `sarfocus/viz.py` | ✅ |
 | 1–5 on real data | Stripmap focusing | Orbit → effective velocity, Doppler centroid, squinted RDA on the real echoes, HH/HV SLCs | `sarfocus/stripmap/` | ✅ ([below](#focusing-the-real-product-range-doppler-algorithm)) |
 | 1–9 | IW and EW focusing (TOPS) | The beam rotates: unfold the Doppler, focus each burst, stitch bursts and sub-swaths | `sarfocus/tops/` | ✅ ([below](#the-other-modes-iw-ew-and-wv)), simulated data only so far |
@@ -53,6 +53,7 @@ uv run sarfocus map --open                      # the image on the map, north up
 uv run sarfocus compare --download             # is it right? our Stripmap SLC against ESA's
 uv run sarfocus ifg --demo --open              # two dates: an interferogram, on a simulated pair
 uv run sarfocus ships --demo                   # find ships on a simulated sea, step by step
+uv run sarfocus ships --open                   # the ships of your focused Stripmap image, on a map
 uv run sarfocus show outputs/<product>/slc_hh.npz   # IW / EW / WV: one file per beam, slc_vv_iw1.npz...
 ```
 
@@ -358,6 +359,8 @@ passes), `features/interferogram_viz.py` (figures), `features/interferogram_expo
 uv run sarfocus ships --demo                  # 15 ships of 12 to 330 m, half in calm water, half in the wind
 uv run sarfocus ships --demo --pfa 1e-4       # accept more false alarms: what do we gain?
 uv run sarfocus ships --demo --wind-db -8     # a stronger wind
+uv run sarfocus ships --demo coast --open     # 8 ships around Ischia: land masked, ships on the map (downloads terrain tiles)
+uv run sarfocus ships --open                  # your focused Stripmap image (the newest; or give a product, --pol)
 ```
 
 The sea sends the wave away, a ship sends it back: it is bright. But the wind makes the sea brighter too, so no fixed threshold is right
@@ -380,14 +383,38 @@ speckle (measured on the image: 4 averaged pixels are worth only 2.6 independent
 
 ![Found, missed, false alarms](docs/img/20_ships_score.jpg)
 
-The list goes to `outputs/S1X_DEMO_SHIPS/ships.json`: position, size, contrast. The code: `features/ships.py`, `ships_demo.py`, `ships_viz.py`.
+#### Around a coast: land mask and positions
 
-- **Simulated sea only.** The brightness of the sea and of the ships is invented, and the waves follow the law the detector supposes: this shows that the
+Land is full of bright points: without a mask, 67 "ships" around Ischia instead of 8. The terrain model says where the land is, but the radar image is
+not a map: the top of a cliff is closer to the satellite than its foot, so it is drawn *over the sea*, `height / tan(incidence)` too close to the radar
+(290 m for 200 m of cliff). Each piece of land is therefore sent to its place in the image with its height, then a margin of 100 m is added (`--margin`).
+
+![Land mask in the geometry of the radar](docs/img/21_ships_land.jpg)
+
+| Figure | The question |
+|--------|--------------|
+| `ships_7_land` | Where is the land in the radar image? |
+| `ships_8_map` | Where are the ships on the map? |
+| `ships_9_chips` | Do they look like ships? One small picture each |
+
+![The ships on the map](docs/img/22_ships_map.jpg)
+
+A real image gives `ships_4_tail` (does the law fit *this* sea? look at it first), 7, 8 and 9. `outputs/<product>/ships/index.html` is a map where a click on
+a ship shows its picture; `ships.geojson` opens in QGIS. A block of 7000 x 21000 samples takes about 40 s and 4 GB of memory (without the time to load it).
+
+The code: `features/ships.py` (detector), `coast.py` (land, positions), `ships_demo.py`, `ships_viz.py`, `ships_export.py`.
+
+- **Simulated images only.** The brightness of the sea and of the ships is invented, and the waves follow the law the detector supposes: this shows that the
   detector is right, not how well it works on a real sea.
-- No real image yet: the land must be masked first, or every coast would be full of "ships".
+- **Stripmap only**: the running Doppler of IW and EW is not handled yet, and the command refuses them.
+- **Close to the coast**: ships in a harbour or in the margin are lost with the land (one of the eight in the demo); land below 0.5 m is not known by the
+  terrain model. Detections less than 500 m from land are in yellow: check them first. Groups longer than 600 m are thrown away.
+- Bright land can come back as ghosts on the sea, a few km away along the track (azimuth ambiguities): not removed.
+- Buoys, platforms and wind turbines are bright too: they are in the list.
 - No calibration is needed: only the ratio to the surroundings counts.
 - The size is approximate, and too big for the width (a ship is only a few pixels wide).
-- A moving ship appears at the wrong place along the track, often by hundreds of metres: neither simulated nor corrected.
+- A moving ship appears at the wrong place along the track, often by hundreds of metres: its position on the map is wrong by
+  as much. Neither simulated nor corrected.
 
 ### Where things go
 

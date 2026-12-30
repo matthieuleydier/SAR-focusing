@@ -251,3 +251,97 @@ def plot_score(d: Detection, truth):
     lines = ax[1].get_lines()[:1] + b.get_lines()
     ax[1].legend(lines, [v.get_label() for v in lines], loc="upper left", fontsize=9)
     return fig
+
+
+# ----------------------------------------------------------------------------- land and map
+def _mask_image(ax, mask, colour, extent, alpha=0.55):
+    from matplotlib.colors import to_rgba
+    rgba = np.zeros((*mask.shape, 4))
+    rgba[mask] = to_rgba(colour, alpha)
+    ax.imshow(rgba, extent=extent, interpolation="nearest")
+
+
+def plot_land(d: Detection, mask, ships, naive=None):
+    """7. Where is the land in the radar image? naive: what is found without any mask."""
+    # a whole swath is much wider than long: one panel below the other
+    wide = d.intensity.shape[1] * d.cell_m[1] > 1.8 * d.intensity.shape[0] * d.cell_m[0]
+    fig, ax = plt.subplots(3, 1, figsize=(13, 16), constrained_layout=True) if wide else plt.subplots(1, 3, figsize=(18, 7), constrained_layout=True)
+    f = max(1, max(d.intensity.shape) // 1500)
+    size = [s * c / n / 1000 for s, c, n in zip(mask.step, d.cell_m, d.looks)]
+    extent = (0, mask.land.shape[1] * size[1], mask.land.shape[0] * size[0], 0)
+    whole = _extent(d)
+
+    def dots(a, which):
+        if which:
+            x, y = np.array([_km(d, s.row, s.col) for s in which]).T
+            a.plot(x, y, "o", ms=10, mfc="none", mec=ORANGE, mew=1.6, ls="none")
+    if naive is None:
+        _sea(ax[0], d, "the radar image, near range on the left", f)
+    else:
+        _sea(ax[0], d, f"Without a mask: {len(naive)} \"ships\"\nthe land is full of bright points", f)
+        dots(ax[0], naive)
+    _sea(ax[1], d, "The mask, in the geometry of the radar\nthe satellite is on the left: high ground leans towards it", f)
+    lean = mask.land & ~mask.flat
+    for m, c, n in ((mask.flat, GREEN, "land at the place a map gives"), (lean, RED, "sea on a map, but covered by high ground"),
+                    (~mask.water & ~mask.land, ORANGE, f"margin of {mask.margin_m:.0f} m")):
+        _mask_image(ax[1], m, c, extent)
+        ax[1].plot([], [], "s", color=c, alpha=0.6, label=n)
+    ax[1].legend(loc="upper center", bbox_to_anchor=(0.5, -0.1 if not wide else -0.15), ncols=3 if wide else 1, fontsize=9)
+    _sea(ax[2], d, f"With the mask: {len(ships)} ships", f)
+    _mask_image(ax[2], ~mask.water, "k", extent, 0.6)
+    dots(ax[2], ships)
+    for a in ax:
+        a.set(xlim=whole[:2], ylim=whole[2:])
+    return fig
+
+
+def plot_map(g, positions, to_land, truth=None):
+    """8. Where are the ships? North up. g: the image on the map (mapping.Geocoded)."""
+    from ..mapping_export import grey_range
+    from ..mapping_viz import _coast, _content, _scale_bar, _show_image
+    box = _content(g)
+    fig, ax = plt.subplots(figsize=(12, 12 * min(1.3, max(0.5, (box[1] - box[0]) / (box[3] - box[2])))), constrained_layout=True)
+    f = max(1, max(g.grid.shape) // 2000)
+    _show_image(ax, g.power, f, grey_range(g.power))
+    _coast(ax, g.height, f, box, "#4aa3ff")
+    if truth:
+        y, x = g.grid.pixel([s["lon"] for s in truth], [s["lat"] for s in truth])
+        ax.plot(x, y, "+", color=GREEN, ms=16, mew=2, ls="none", label="true position (simulated)")
+    if positions:
+        y, x = g.grid.pixel(*np.array(positions).T)
+        near = np.array(to_land) < 500
+        for k, c, n in ((~near, ORANGE, "ship"), (near, "#e5c700", "ship less than 500 m from land: check it")):
+            if k.any():
+                ax.plot(x[k], y[k], "o", ms=13, mfc="none", mec=c, mew=2, ls="none", label=n)
+        for k, (a, b) in enumerate(zip(x, y), 1):
+            if len(positions) <= 60:
+                ax.annotate(str(k), (a, b), (9, 7), textcoords="offset points", color="w", fontsize=10,
+                            bbox=dict(fc="k", alpha=0.5, lw=0, pad=1))
+    ax.plot([], [], color="#4aa3ff", label="coastline of the terrain model")
+    ax.legend(loc="lower right", fontsize=9)
+    _scale_bar(ax, g.grid.ground_step((g.grid.bounds[1] + g.grid.bounds[3]) / 2), box)
+    ax.set(xlim=box[2:], ylim=box[1::-1], title=f"{len(positions)} ships on the map, north up")
+    ax.set(xticks=np.linspace(*box[2:], 5), yticks=np.linspace(*box[:2], 5))
+    ax.set_xticklabels([f"{g.grid.lonlat(0, v)[0]:.2f}°" for v in ax.get_xticks()])
+    ax.set_yticklabels([f"{g.grid.lonlat(v, 0)[1]:.2f}°" for v in ax.get_yticks()])
+    return fig
+
+
+def plot_chips(d: Detection, ships, positions, to_land, most: int = 24):
+    """9. Do they look like ships? The numbers are those of the map."""
+    from .ships_export import CHIP_M, chip
+    k = min(most, len(ships))
+    cols = min(6, max(1, k))
+    rows = max(1, -(-k // cols))
+    fig, ax = plt.subplots(rows, cols, figsize=(2.7 * max(cols, 3), 3.3 * rows + 0.8), constrained_layout=True, squeeze=False)
+    for a in ax.ravel():
+        a.axis("off")
+    im = None
+    for n, (a, s, (lon, lat), far) in enumerate(zip(ax.ravel(), ships, positions, to_land), 1):
+        x = chip(d, s)
+        im = a.imshow(x, cmap="gray", vmin=-10, vmax=25, aspect=d.cell_m[0] / d.cell_m[1], interpolation="nearest")
+        a.set_title(f"{n}: ~{s.length_m:.0f} m, {s.contrast_db:.0f} dB\n{lat:.4f}, {lon:.4f}" + (f"\n{far:.0f} m from land" if far < 500 else ""), fontsize=9)
+    if im is not None:
+        fig.colorbar(im, ax=ax, label="dB above the sea", shrink=0.8)
+    fig.suptitle(f"{k} of {len(ships)} detections, {CHIP_M:.0f} m wide: do they look like ships?" if ships else "no ship found")
+    return fig
