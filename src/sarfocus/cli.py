@@ -12,6 +12,7 @@
     sarfocus map --open                                               # the focused image on a map, north up
     sarfocus pairs                                                    # which images can interfere? Bn and Bt of each pair
     sarfocus ifg --demo --open                                        # an interferogram: relief and movement, step by step
+    sarfocus ships --demo                                             # find ships on a simulated sea, step by step
     sarfocus compare --download                                       # our SLC against ESA's: position, phase, sharpness
     sarfocus demo --mode iw                                           # everything on a synthetic product
 
@@ -363,6 +364,16 @@ def cmd_ifg(a, ws: Workspace):
         webbrowser.open((out / "index.html").as_uri())
 
 
+def cmd_ships(a, ws: Workspace):
+    if not a.demo:
+        raise SystemExit("only `sarfocus ships --demo` works today: a real image needs the land to be masked first")
+    from .pipeline import run_ships_demo
+    out = run_ships_demo(ws, pfa=a.pfa, wind_db=a.wind_db, plots=not a.no_plots)
+    log.info(f"ships: {out / 'ships.json'}")
+    if not a.no_plots:
+        log.info(f"figures: {out / 'figures' / 'ships_*.png'}")
+
+
 def cmd_demo(a, ws: Workspace):
     from .pipeline import run_demo
     out = run_demo(ws, a.mode, size=a.size, clutter=a.clutter, bursts=a.bursts, plots=not a.no_plots)
@@ -491,6 +502,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dn", type=float, help="demo: change of the refractivity of the air at sea level between the two passes, in millionths "
                    "(default: 25 with --mode iw, 0 = no atmosphere with sm)")
     p.add_argument("--no-plots", action="store_true", help="only the viewer, without the pedagogic figures")
+
+    p = add("ships", cmd_ships, "find ships: what is too bright to be the sea around it (CFAR); on a simulated sea only, for now")
+    p.add_argument("--demo", action="store_true", help="a simulated sea with 15 known ships, half calm, half windy")
+    p.add_argument("--pfa", type=float, default=1e-6, help="false alarm rate: share of the sea pixels wrongly called bright (default 1e-6)")
+    p.add_argument("--wind-db", type=float, help="brightness of the windy sea in dB (default -13; the calm one is at -22)")
+    p.add_argument("--no-plots", action="store_true", help="only the list of ships")
 
     p = add("compare", cmd_compare, "check our Stripmap image against ESA's SLC of the same acquisition")
     p.add_argument("product", nargs="?", help="the Level-0 product, already focused (default: the newest Stripmap one)")

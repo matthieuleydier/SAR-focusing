@@ -10,6 +10,7 @@ Every feature takes `sarfocus.slc.SLC` objects, which carry the complex image
     interferogram_viz.py      one figure per step
     interferogram_export.py   the files and the viewer
     pair_demo.py              two simulated passes, with a known answer
+    ships.py                  what is too bright to be the sea around it (CFAR); ships_viz.py, ships_demo.py
 
 Planned: amplitude.py (calibrated backscatter, speckle filters, dual-pol composites), segmentation.py (classes from
 amplitude, coherence, polarisation).

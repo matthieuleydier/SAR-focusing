@@ -21,6 +21,7 @@ intermediate result and has a plot, so you can *see* what each step does.
 | 5 | SLC products | Amplitude (dB), phase | `sarfocus/slc.py` | ✅ |
 | 10 | On the map | Each pixel of the map is looked up in the radar image, with the orbit and the terrain: north up, over OpenStreetMap | `sarfocus/mapping.py` | ✅ ([below](#putting-the-image-on-the-map)) |
 | 11 | Interferogram | Two dates, one difference of phases: relief, then movement of the ground, with Bn and Bt (SM, IW, EW) | `sarfocus/features/` | ✅ simulated pairs only so far ([below](#two-dates-the-interferogram)) |
+| 12 | Ships | What is too bright to be the sea around it (CFAR) | `sarfocus/features/ships.py` | ✅ simulated sea only so far ([below](#finding-ships)) |
 | — | Visualisation | Chirp, every pipeline step (amp + phase), impulse response vs. theory | `sarfocus/viz.py` | ✅ |
 | 1–5 on real data | Stripmap focusing | Orbit → effective velocity, Doppler centroid, squinted RDA on the real echoes, HH/HV SLCs | `sarfocus/stripmap/` | ✅ ([below](#focusing-the-real-product-range-doppler-algorithm)) |
 | 1–9 | IW and EW focusing (TOPS) | The beam rotates: unfold the Doppler, focus each burst, stitch bursts and sub-swaths | `sarfocus/tops/` | ✅ ([below](#the-other-modes-iw-ew-and-wv)), simulated data only so far |
@@ -51,6 +52,7 @@ uv run sarfocus focus --pols hh,hv            # focus your area (+5 %), one figu
 uv run sarfocus map --open                      # the image on the map, north up (done by focus too)
 uv run sarfocus compare --download             # is it right? our Stripmap SLC against ESA's
 uv run sarfocus ifg --demo --open              # two dates: an interferogram, on a simulated pair
+uv run sarfocus ships --demo                   # find ships on a simulated sea, step by step
 uv run sarfocus show outputs/<product>/slc_hh.npz   # IW / EW / WV: one file per beam, slc_vv_iw1.npz...
 ```
 
@@ -350,6 +352,43 @@ In the viewer, this is step 5, *Altitude trend removed*. The result goes in `ifg
 The code: `features/baseline.py` (Bn, Bt), `features/interferogram.py` (the steps), `features/strips.py` (bursts), `features/pairs.py`, `features/pair_demo.py` (the simulated
 passes), `features/interferogram_viz.py` (figures), `features/interferogram_export.py` (viewer and files).
 
+### Finding ships
+
+```bash
+uv run sarfocus ships --demo                  # 15 ships of 12 to 330 m, half in calm water, half in the wind
+uv run sarfocus ships --demo --pfa 1e-4       # accept more false alarms: what do we gain?
+uv run sarfocus ships --demo --wind-db -8     # a stronger wind
+```
+
+The sea sends the wave away, a ship sends it back: it is bright. But the wind makes the sea brighter too, so no fixed threshold is right
+everywhere. A **CFAR** detector (*constant false alarm rate*) compares each pixel to the sea *around it*, in a ring with a hole that keeps the
+ship out of its own background:
+
+![Fixed thresholds and CFAR](docs/img/19_ships_fixed.jpg)
+
+You choose the false alarm rate (`--pfa`, 1e-6 = one sea pixel out of a million), and the threshold follows from the way the sea fluctuates:
+speckle (measured on the image: 4 averaged pixels are worth only 2.6 independent looks) times waves (the *K distribution*).
+
+| Figure (`ships_*.png`) | The question |
+|--------|--------------|
+| `1_sea` | Can you see the ships? |
+| `2_fixed` | Why not one threshold for the whole image? |
+| `3_windows` | Where is the sea measured? Why a hole, why a second pass? |
+| `4_tail` | Where to put the threshold? Speckle alone gives ~40 times too many false alarms |
+| `5_grouping` | How do bright pixels become one ship, with a size? |
+| `6_score` | What was found, what was missed, and what does the threshold change? |
+
+![Found, missed, false alarms](docs/img/20_ships_score.jpg)
+
+The list goes to `outputs/S1X_DEMO_SHIPS/ships.json`: position, size, contrast. The code: `features/ships.py`, `ships_demo.py`, `ships_viz.py`.
+
+- **Simulated sea only.** The brightness of the sea and of the ships is invented, and the waves follow the law the detector supposes: this shows that the
+  detector is right, not how well it works on a real sea.
+- No real image yet: the land must be masked first, or every coast would be full of "ships".
+- No calibration is needed: only the ratio to the surroundings counts.
+- The size is approximate, and too big for the width (a ship is only a few pixels wide).
+- A moving ship appears at the wrong place along the track, often by hundreds of metres: neither simulated nor corrected.
+
 ### Where things go
 
 ```
@@ -639,7 +678,7 @@ src/sarfocus/
     mapping*.py      the SLC -> an image on the map: computation, files, figures, simulated example
     fullres.py       the SLC as a picture, one pixel per sample, and its zoom page
     slc.py           the SLC object (data + metadata): amplitude, phase, multilook, crop, save/load
-    features/        what SLCs are used for: interferograms and coherence (next: calibration, segmentation)
+    features/        what SLCs are used for: interferograms and coherence, ships (next: calibration, segmentation)
     workspace.py     data/ and outputs/ folders
     (focus.py, simulate.py, rcmc.py, ...: the textbook RDA on simulated point targets)
 examples/            the same steps as readable scripts

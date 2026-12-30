@@ -9,6 +9,7 @@ per step (the pedagogic part). With plots=False they only compute and save.
 
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 import time
@@ -628,6 +629,42 @@ def run_ifg_demo(ws, bn: float = 150.0, days: float = 12.0, plots: bool = True, 
     return out
 
 
+def run_ships_demo(ws, pfa: float = 1e-6, wind_db: float | None = None, plots: bool = True) -> Path:
+    """`sarfocus ships --demo`: a simulated sea with known ships -> ships.json and figures/ships_*.png. Returns the folder."""
+    from .features import ships_demo, ships_viz
+    from .features.ships import detect_ships, score
+    clock = _Clock()
+    out = ws.output_dir("S1X_DEMO_SHIPS")
+    for old in (out / "figures").glob("ships_*.png"):
+        old.unlink()
+    slc, truth = ships_demo.simulate_sea(wind_db=ships_demo.WIND_DB if wind_db is None else wind_db)
+    clock(f"simulated sea: {slc.shape[0]} x {slc.shape[1]} samples, {len(truth)} ships")
+    d = detect_ships(slc, pfa=pfa)
+    clock(f"speckle: {d.looks[0] * d.looks[1]} pixels averaged are worth {d.law.enl:.1f} looks; waves: nu = {d.law.nu:.1f}")
+    clock(f"threshold: {d.threshold:.1f} x the sea around ({10 * np.log10(d.threshold):.1f} dB), for {pfa:g} false alarm per pixel, "
+          f"{d.tested * pfa:.1f} expected in the image")
+    r = score(d.ships, truth, slc)
+    log.info("  true length   sea      measured   contrast")
+    for k, s in enumerate(truth):
+        f = d.ships[r["found"][k]] if k in r["found"] else None
+        log.info(f"  {s['length_m']:8d} m  {s['sea_db']:4.0f} dB   " + (f"{f.length_m:6.0f} m   {f.contrast_db:5.1f} dB" if f else "  missed"))
+    clock(f"ships found: {len(r['found'])} of {len(truth)}, false alarms: {len(r['false'])}")
+    (out / "ships.json").write_text(json.dumps({
+        "pfa": pfa, "threshold": d.threshold, "looks": list(d.looks), "equivalent_looks": d.law.enl,
+        "nu": d.law.nu if np.isfinite(d.law.nu) else None, "ships": [vars(s) for s in d.ships],
+        "simulated_ships": [{**s, "found_as": r["found"].get(k)} for k, s in enumerate(truth)], "false_alarms": r["false"]}, indent=1))
+    if plots:
+        fig = out / "figures"
+        _save(ships_viz.plot_sea(d, truth), fig / "ships_1_sea.png")
+        _save(ships_viz.plot_fixed(d, truth), fig / "ships_2_fixed.png")
+        _save(ships_viz.plot_windows(d, truth), fig / "ships_3_windows.png")
+        _save(ships_viz.plot_tail(d), fig / "ships_4_tail.png")
+        _save(ships_viz.plot_grouping(d, truth), fig / "ships_5_grouping.png")
+        _save(ships_viz.plot_score(d, truth), fig / "ships_6_score.png")
+        clock("figures done")
+    return out
+
+
 def run_demo(ws, mode: str = "sm", size: int = 4096, clutter: int = 400, bursts: int = 2, plots: bool = True) -> Path:
     """Write a synthetic product of the given mode in ws.data (once), decode it, focus it.
     Returns the output folder."""
@@ -698,6 +735,12 @@ CAPTIONS = [
     ("ifg_7", "Interferogram, 7: the result, north up"),
     ("ifg_8", "Atmosphere, 1: does the phase follow the altitude? Before and after"),
     ("ifg_9", "Atmosphere, 2: how the refractive index changed with height"),
+    ("ships_1", "Ships, 1: can you see them?"),
+    ("ships_2", "Ships, 2: why not one threshold for the whole image?"),
+    ("ships_3", "Ships, 3: where is the sea measured?"),
+    ("ships_4", "Ships, 4: where to put the threshold?"),
+    ("ships_5", "Ships, 5: from bright pixels to a ship"),
+    ("ships_6", "Ships, 6: found, missed, false alarms"),
     ("compare_0", "Our image against ESA's: every test at a glance"),
     ("compare_1", "Against ESA's: is every pixel in the right place?"),
     ("compare_2", "Against ESA's: coherence and phase difference"),
