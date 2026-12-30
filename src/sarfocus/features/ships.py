@@ -184,6 +184,17 @@ class SeaLaw:
 
 
 # ----------------------------------------------------------------------------- the detector
+def choose_looks(slc) -> tuple[int, int]:
+    """Lines x columns to average: about square on the ground, ~8 m in Stripmap, ~15 m in IW.
+
+    IW and EW: only columns. Their lines are already longer than 4 columns, and the Doppler runs with time inside a
+    burst: two lines are not compared, so it does not disturb the measure of the speckle (`look_weights`)."""
+    if slc.meta.get("mode", "SM") == "SM":
+        return 2, 2
+    a, r = ground_cell(slc)
+    return 1, max(1, round(a / r))
+
+
 def average(data: np.ndarray, looks: tuple[int, int]) -> np.ndarray:
     """Step 1: mean of |s|^2 over blocks of `looks` samples."""
     la, lr = looks
@@ -235,11 +246,13 @@ def bright(ratio, t_seed: float, t_grow: float, min_pixels: int = 2) -> tuple[np
     return number[groups].astype(np.int32), int(keep.sum())
 
 
-def detect_ships(slc, pfa: float = PFA, looks: tuple[int, int] = (2, 2), water: np.ndarray | None = None,
+def detect_ships(slc, pfa: float = PFA, looks: tuple[int, int] | None = None, water: np.ndarray | None = None,
                  guard_m: float = GUARD_M, ring_m: float = RING_M, min_pixels: int = 2) -> Detection:
-    """Steps 1 to 5 on an SLC. water: True where there is sea, same size as the averaged image (default: everywhere)."""
+    """Steps 1 to 5 on an SLC. water: True where there is sea, same size as the averaged image (default: everywhere).
+    looks: see choose_looks."""
     if ring_m <= guard_m:
         raise ValueError("the ring must be larger than the guard")
+    looks = looks or choose_looks(slc)
     cell = ground_cell(slc, looks)
     guard, ring = (tuple(max(1, round(half / c)) for c in cell) for half in (guard_m, ring_m))
     i = average(slc.data, looks)

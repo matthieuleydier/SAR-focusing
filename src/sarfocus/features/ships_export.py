@@ -24,7 +24,7 @@ PAGE = """<!DOCTYPE html>
   #bar { padding: 6px 12px; background: #f7f7f5; border-bottom: 1px solid #ddd; } #map { flex: 1; }
   .chip { width: 200px; height: 200px; image-rendering: pixelated; display: block; margin-top: 4px; }
 </style></head><body>
-<div id="bar"><b>__TITLE__</b> &middot; <span id="n"></span> &middot; orange: far from land, yellow: less than 500 m from the masked land, check it first</div>
+<div id="bar"><b>__TITLE__</b> &middot; <span id="n"></span> &middot; orange: ship; yellow: less than 500 m from the masked land, check it; grey: perhaps the ghost of a very bright ship</div>
 <div id="map"></div>
 <script>
 const D = __DATA__;
@@ -40,9 +40,9 @@ const ships = L.layerGroup().addTo(map); over.ships = ships;
 D.ships.features.forEach((f) => {
   const p = f.properties, [lon, lat] = f.geometry.coordinates, near = p.to_land_m !== null && p.to_land_m < 500;
   const chip = D.chips[p.id] ? `<img class="chip" alt="radar picture" src="data:image/png;base64,${D.chips[p.id]}">radar geometry, ${D.chip_m} m wide` : '';
-  L.circleMarker([lat, lon], { radius: 8, color: near ? '#e5c700' : '#ff6a1f', weight: 2.5, fillOpacity: 0.1 }).addTo(ships)
+  L.circleMarker([lat, lon], { radius: 8, color: p.ghost_of ? '#9aa0a6' : near ? '#e5c700' : '#ff6a1f', weight: 2.5, fillOpacity: 0.1 }).addTo(ships)
     .bindPopup(`<b>ship ${p.id}</b><br>about ${p.length_m} m long<br>${p.contrast_db} dB above the sea<br>${lat.toFixed(5)}, ${lon.toFixed(5)}`
-      + (p.to_land_m === null ? '' : `<br>${p.to_land_m} m from land`) + chip);
+      + (p.to_land_m === null ? '' : `<br>${p.to_land_m} m from land`) + (p.ghost_of ? `<br>perhaps a ghost of ship ${p.ghost_of}` : '') + chip);
 });
 L.control.layers({ 'OpenStreetMap': osm }, over, { collapsed: false }).addTo(map);
 L.control.scale({ imperial: false }).addTo(map);
@@ -72,24 +72,27 @@ def _png(x) -> str:
     return base64.b64encode(f.getvalue()).decode()
 
 
-def as_geojson(ships, positions, to_land) -> dict:
+def as_geojson(ships, positions, to_land, ghosts=None, sources=None) -> dict:
+    """ghosts: for each ship, the index of the bright one it may be a copy of. sources: the image it was found in ("vv_iw1")."""
+    ghosts, sources = ghosts or [None] * len(ships), sources or [None] * len(ships)
     return {"type": "FeatureCollection", "features": [
         {"type": "Feature", "geometry": {"type": "Point", "coordinates": [round(lon, 6), round(lat, 6)]},
          "properties": {"id": k, "length_m": round(s.length_m), "width_m": round(s.width_m), "contrast_db": round(s.contrast_db, 1),
-                        "to_land_m": round(far) if np.isfinite(far) else None, "row": round(s.row, 1), "col": round(s.col, 1)}}
-        for k, (s, (lon, lat), far) in enumerate(zip(ships, positions, to_land), 1)]}
+                        "to_land_m": round(far) if np.isfinite(far) else None, "row": round(s.row, 1), "col": round(s.col, 1),
+                        "ghost_of": g + 1 if g is not None else None, "image": src}}
+        for k, (s, (lon, lat), far, g, src) in enumerate(zip(ships, positions, to_land, ghosts, sources), 1)]}
 
 
-def write_ships(folder, d, ships, positions, to_land, bounds, title: str) -> Path:
-    """folder/ships.geojson and folder/index.html; the radar image comes from ../map/ if `sarfocus map` has made it."""
+def write_ships(folder, collection: dict, chips, bounds, title: str) -> Path:
+    """folder/ships.geojson (see as_geojson), folder/index.html, and folder/ships.json for the app. chips: one small image per ship; the radar image comes from ../map/ if `sarfocus map` has made it."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    collection = as_geojson(ships, positions, to_land)
     (folder / "ships.geojson").write_text(json.dumps(collection, indent=1), encoding="utf-8")
     info = folder.parent / "map" / "map.json"
     layers = [v for v in json.loads(info.read_text(encoding="utf-8"))["layers"] if v["kind"] == "image"] if info.is_file() else []
     data = {"ships": collection, "layers": layers, "bounds": list(bounds), "chip_m": round(CHIP_M),
-            "chips": {k: _png(chip(d, s)) for k, s in enumerate(ships[:MAX_CHIPS], 1)}}
+            "chips": {k: _png(x) for k, x in enumerate(chips[:MAX_CHIPS], 1)}}
+    (folder / "ships.json").write_text(json.dumps(data), encoding="utf-8")
     page = folder / "index.html"
     page.write_text(PAGE.replace("__TITLE__", html.escape(title)).replace("__DATA__", json.dumps(data).replace("</", "<\\/")), encoding="utf-8")
     return page

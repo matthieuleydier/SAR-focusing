@@ -365,7 +365,7 @@ def cmd_ifg(a, ws: Workspace):
 
 
 def cmd_ships(a, ws: Workspace):
-    from .pipeline import find_ships, run_coast_demo, run_ships_demo
+    from .pipeline import find_ships, images_for_ships, run_coast_demo, run_ships_demo
     if a.demo == "sea":
         out = run_ships_demo(ws, pfa=a.pfa, wind_db=a.wind_db, plots=not a.no_plots)
         log.info(f"ships: {out / 'ships.json'}")
@@ -374,12 +374,9 @@ def cmd_ships(a, ws: Workspace):
     else:
         safe = ws.find_product(a.product) if a.product else _newest_focused(ws)
         out = ws.output_dir(safe)
-        have = {p.stem.removeprefix("slc_"): p for p in sorted(out.glob("slc_*.npz"))}
-        pol = a.pol.lower() if a.pol else next(iter(have), None)
-        if pol not in have:
-            raise SystemExit(f"no focused {pol.upper() + ' ' if pol else ''}image in {out}: `sarfocus focus` first, or try `sarfocus ships --demo coast`")
-        log.info(f"product: {safe.name}, {pol.upper()}")
-        find_ships(have[pol], out, safe=safe, pfa=a.pfa, margin_m=a.margin, plots=not a.no_plots)
+        slcs = images_for_ships(out, a.pol)
+        log.info(f"product: {safe.name}, {', '.join(slcs).upper()}")
+        find_ships(slcs, out, safe=safe, pfa=a.pfa, margin_m=a.margin, plots=not a.no_plots)
     page = out / "ships" / "index.html"
     if not a.no_plots:
         log.info(f"figures: {out / 'figures' / 'ships_*.png'}")
@@ -516,9 +513,10 @@ def build_parser() -> argparse.ArgumentParser:
                    "(default: 25 with --mode iw, 0 = no atmosphere with sm)")
     p.add_argument("--no-plots", action="store_true", help="only the viewer, without the pedagogic figures")
 
-    p = add("ships", cmd_ships, "find ships in a focused Stripmap image: land masked, then what is too bright to be the sea around it (CFAR)")
+    p = add("ships", cmd_ships, "find ships in a focused image (SM, IW, EW): land masked, then what is too bright to be the sea around it (CFAR)")
     p.add_argument("product", nargs="?", help="path, name, or number in the last search (default: the newest focused one)")
-    p.add_argument("--pol", help="hh, hv, vv or vh (default: the first one focused)")
+    p.add_argument("--pol", help="hh, hv, vv or vh, in IW and EW also one sub-swath: vh_iw2 (default: all the sub-swaths, in VH or HV if focused; "
+                   "in Stripmap the first one focused)")
     p.add_argument("--pfa", type=float, default=1e-6, help="false alarm rate: share of the sea pixels wrongly called bright (default 1e-6)")
     p.add_argument("--margin", type=float, help="also mask the sea closer to the land than this, in m (default 100)")
     p.add_argument("--open", action="store_true", help="open the map of the ships in the browser")

@@ -18,6 +18,7 @@ Long jobs (download, focus) run in a background thread; the page polls their pro
     POST /api/focus             {index | indexes | product, pols, count, swaths, bursts, plots,
                                  ring, radius_km, name, buffer, height} -> {job}; ring: focus this area only
     POST /api/map               {index | product}  -> {job}: put an image already focused on the map
+    POST /api/ships             {index | product, pol}  -> {job}: find the ships of an image already focused
     GET  /api/pairs             focused images that can interfere (Bn, Bt), and the interferograms already made
     POST /api/ifg               {a, b, pol, height} -> {job}: interferogram of two focused products
     POST /api/ifg_demo          {bn, days, mode, dn} -> {job}: two simulated passes, no download
@@ -335,7 +336,15 @@ class App:
     def focus_result(self, safe_name):
         figures = self.figures(safe_name)
         return {"product": safe_name, "figures": figures, "captions": self.captions(figures),
-                "viewers": self.viewers(safe_name), "slcs": self.slcs_of(safe_name), "map": self.map_of(safe_name)}
+                "viewers": self.viewers(safe_name), "slcs": self.slcs_of(safe_name), "map": self.map_of(safe_name),
+                "ships": self.ships_of(safe_name)}
+
+    def ships_of(self, safe_name) -> dict | None:
+        """The ships found in this image, with their pictures."""
+        f = self.ws.outputs / safe_name.removesuffix(".SAFE") / "ships" / "ships.json"
+        if not f.is_file():
+            return None
+        return {**json.loads(f.read_text(encoding="utf-8")), "product": safe_name, "version": f.stat().st_mtime_ns}
 
     def map_of(self, safe_name) -> dict | None:
         """The layers of the image on the map (map.json), and where their tiles are."""
@@ -349,14 +358,31 @@ class App:
         return {**info, "outdated": old, "folder": "/files/" + urllib.parse.quote(d.relative_to(self.ws.outputs).as_posix()),
                 "version": int((d / "map.json").stat().st_mtime)}
 
+    def _one_product(self, b):
+        if b.get("product"):
+            return self.ws.find_product(b["product"])
+        products, *_ = self.results()
+        return self.ws.safe_for(products[self._indexes(b, products)[0]].name)
+
+    def api_ships(self, b):
+        """Find the ships of an image already focused."""
+        from ..pipeline import find_ships, images_for_ships
+        safe = self._one_product(b)
+        if safe is None:
+            raise FileNotFoundError("this product is not downloaded yet")
+        out = self.ws.output_dir(safe)
+        images = images_for_ships(out, b.get("pol") or None)
+
+        def run(job):
+            job.message = "looking for ships in " + ", ".join(images).upper()
+            find_ships(images, out, safe=safe)
+            return self.focus_result(safe.name)
+        return self.start_job("focus", f"ships of {safe.name}", run).to_dict()
+
     def api_map(self, b):
         """Put an image already focused on the map."""
         from ..pipeline import map_product
-        if b.get("product"):
-            safe = self.ws.find_product(b["product"])
-        else:
-            products, *_ = self.results()
-            safe = self.ws.safe_for(products[self._indexes(b, products)[0]].name)
+        safe = self._one_product(b)
         out = self.ws.output_dir(safe) if safe else None
         files = sorted(out.glob("slc_*.npz")) if out else []
         if not files:
@@ -454,7 +480,7 @@ class App:
     def api_figures(self, q):
         figures = self.figures(q["product"])
         return {"figures": figures, "captions": self.captions(figures), "viewers": self.viewers(q["product"]),
-                "map": self.map_of(q["product"])}
+                "map": self.map_of(q["product"]), "ships": self.ships_of(q["product"])}
 
     def api_job(self, job_id):
         job = self.jobs.get(job_id)
@@ -470,7 +496,7 @@ def make_handler(app: App, port: int):
                   "/api/modes": app.api_modes, "/api/pairs": app.api_pairs}
     post_routes = {"/api/search": app.api_search, "/api/login": app.api_login, "/api/reset": app.api_reset,
                    "/api/download": app.api_download, "/api/focus": app.api_focus,
-                   "/api/demo": app.api_demo, "/api/map": app.api_map,
+                   "/api/demo": app.api_demo, "/api/map": app.api_map, "/api/ships": app.api_ships,
                    "/api/ifg": app.api_ifg, "/api/ifg_demo": app.api_ifg_demo}
 
     class Handler(BaseHTTPRequestHandler):

@@ -53,7 +53,7 @@ uv run sarfocus map --open                      # the image on the map, north up
 uv run sarfocus compare --download             # is it right? our Stripmap SLC against ESA's
 uv run sarfocus ifg --demo --open              # two dates: an interferogram, on a simulated pair
 uv run sarfocus ships --demo                   # find ships on a simulated sea, step by step
-uv run sarfocus ships --open                   # the ships of your focused Stripmap image, on a map
+uv run sarfocus ships --open                   # the ships of your focused image, on a map
 uv run sarfocus show outputs/<product>/slc_hh.npz   # IW / EW / WV: one file per beam, slc_vv_iw1.npz...
 ```
 
@@ -100,7 +100,9 @@ again and it asks Copernicus for the missing part only (if the server can't do t
    relief correction. Images of several dates can be on the map together. For an image focused before
    this existed, the **On the map** button does it (no need to focus again).
 
-7. **Interferograms** have [their own screen](#two-dates-the-interferogram) (button at the top left), so the map stays readable.
+7. **Find ships**: once focused, this button masks the land and draws the [ships](#finding-ships) on the map; click a circle for its picture.
+
+8. **Interferograms** have [their own screen](#two-dates-the-interferogram) (button at the top left), so the map stays readable.
 
 The page talks to a small server on your own computer only (127.0.0.1); it uses the same
 functions as the commands below, and the same `data/` and `outputs/` folders, so you can mix both.
@@ -360,7 +362,7 @@ uv run sarfocus ships --demo                  # 15 ships of 12 to 330 m, half in
 uv run sarfocus ships --demo --pfa 1e-4       # accept more false alarms: what do we gain?
 uv run sarfocus ships --demo --wind-db -8     # a stronger wind
 uv run sarfocus ships --demo coast --open     # 8 ships around Ischia: land masked, ships on the map (downloads terrain tiles)
-uv run sarfocus ships --open                  # your focused Stripmap image (the newest; or give a product, --pol)
+uv run sarfocus ships --open                  # your focused image, SM or IW (the newest; or give a product, --pol)
 ```
 
 The sea sends the wave away, a ship sends it back: it is bright. But the wind makes the sea brighter too, so no fixed threshold is right
@@ -382,6 +384,21 @@ speckle (measured on the image: 4 averaged pixels are worth only 2.6 independent
 | `6_score` | What was found, what was missed, and what does the threshold change? |
 
 ![Found, missed, false alarms](docs/img/20_ships_score.jpg)
+
+#### A real scene in IW: the Strait of Hormuz
+
+```bash
+uv run sarfocus search "56.2,26.3,56.8,26.7" --mode iw --start -2m --min-coverage 90
+uv run sarfocus download 0                    # a number of the list, with VV+VH if possible
+uv run sarfocus focus 0 --pols vh             # only this area, every sub-swath that sees it
+uv run sarfocus ships 0 --open
+```
+
+- **VH** (or HV) is searched first in IW and EW: the sea is darker there, ships less so. `--pol vv` for the other one.
+- 1 line x 3 or 4 columns are averaged (about 15 m x 15 m). Lines are never averaged: the Doppler runs with time inside a burst.
+- The sub-swaths are searched one after the other. Where they overlap, a ship is counted once.
+- **Ghosts**: a very bright ship appears again, much weaker, ~5 km before and after its place along the track, because the Doppler is only known modulo the
+  pulse rate (*azimuth ambiguities*). Detections at this distance from a ship at least 15 dB brighter are in grey: *perhaps a ghost*. They are not removed.
 
 #### Around a coast: land mask and positions
 
@@ -406,10 +423,11 @@ The code: `features/ships.py` (detector), `coast.py` (land, positions), `ships_d
 
 - **Simulated images only.** The brightness of the sea and of the ships is invented, and the waves follow the law the detector supposes: this shows that the
   detector is right, not how well it works on a real sea.
-- **Stripmap only**: the running Doppler of IW and EW is not handled yet, and the command refuses them.
+- **IW** was tested on raw echoes simulated by us (five ships, three short bursts: positions within 12 m). Our IW focusing has never been compared with ESA's; EW: same
+  code, never tested.
 - **Close to the coast**: ships in a harbour or in the margin are lost with the land (one of the eight in the demo); land below 0.5 m is not known by the
   terrain model. Detections less than 500 m from land are in yellow: check them first. Groups longer than 600 m are thrown away.
-- Bright land can come back as ghosts on the sea, a few km away along the track (azimuth ambiguities): not removed.
+- Bright land can come back as ghosts on the sea too: not flagged.
 - Buoys, platforms and wind turbines are bright too: they are in the list.
 - No calibration is needed: only the ratio to the surroundings counts.
 - The size is approximate, and too big for the width (a ship is only a few pixels wide).

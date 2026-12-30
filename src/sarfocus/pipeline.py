@@ -159,7 +159,8 @@ def focus_product(safe, pols=None, first: int | None = None, count: int = 8192,
             old.unlink()
     if out_dir:                                      # the map of the previous images
         shutil.rmtree(out_dir / "map", ignore_errors=True)
-        for old in (out_dir / "figures").glob("map_*.png"):
+        shutil.rmtree(out_dir / "ships", ignore_errors=True)
+        for old in [*(out_dir / "figures").glob("map_*.png"), *(out_dir / "figures").glob("ships_*.png")]:
             old.unlink()
     mode = product_mode(product)
     clock(f"{product!r}, mode {mode} ({MODES[mode].name})")
@@ -629,55 +630,105 @@ def run_ifg_demo(ws, bn: float = 150.0, days: float = 12.0, plots: bool = True, 
     return out
 
 
-def find_ships(slc, out_dir, safe=None, terrain=None, pfa: float = 1e-6, margin_m: float | None = None, plots: bool = True, truth=None) -> dict:
-    """The ships of a Stripmap image: land masked with the terrain, CFAR, positions. Writes out_dir/ships/ (index.html, ships.geojson)
-    and, with plots=True, figures/ships_4, 7, 8, 9. truth: the simulated ships, for the figures. `safe`: see map_product.
-    Returns {"ships", "positions" (lon, lat), "to_land_m", "too_large", "detection", "page"}."""
+def find_ships(slcs, out_dir, safe=None, terrain=None, pfa: float = 1e-6, margin_m: float | None = None, plots: bool = True, truth=None) -> dict:
+    """The ships of a focused image (SM, IW, EW): land masked with the terrain, CFAR, positions.
+
+    slcs: an SLC, its file, or {"vv_iw1": SLC or file, "vv_iw2": ...}: the sub-swaths of one product in *one* polarisation, read one at
+    a time. A ship seen in two of them is counted once.
+    Writes out_dir/ships/ (index.html, ships.geojson) and, with plots=True, figures/ships_4, 7, 8, 9. truth: the simulated ships, for the
+    figures. `safe`: see map_product. Returns {"ships", "positions" (lon, lat), "to_land_m", "ghosts", "sources", "too_large", "page"}."""
     from . import mapping
     from .features import coast, ships_viz
-    from .features.ships import detect_ships
-    from .features.ships_export import write_ships
+    from .features.ships import choose_looks, detect_ships
+    from .features.ships_export import as_geojson, chip, write_ships
     clock = _Clock()
-    slc = slc if isinstance(slc, SLC) else SLC.load(slc)
-    mode = slc.meta.get("mode", "SM")
-    if mode != "SM":
-        raise ValueError(f"ships are searched in Stripmap (SM) images only for now, not in {mode}: its running Doppler is not handled yet")
+    slcs = slcs if isinstance(slcs, dict) else {"": slcs}
+    peek = {k: s if isinstance(s, SLC) else SLC.peek(s) for k, s in slcs.items()}
+    for key, s in peek.items():
+        if s.meta.get("mode", "SM") not in ("SM", "IW", "EW"):
+            raise ValueError(f"ships are searched in SM, IW and EW images, not in {s.meta['mode']}")
+    if len({s.meta.get("polarisation") for s in peek.values()}) > 1:
+        raise ValueError("choose one polarisation: the same ships are in both")
     out_dir = Path(out_dir)
     fig = out_dir / "figures"
     fig.mkdir(parents=True, exist_ok=True)
     for old in fig.glob("ships_*.png"):
         old.unlink()
-    radar = mapping.RadarGrid.from_slc(slc, safe)
-    bounds = mapping.map_bounds(radar, terrain)
+    radars = {k: mapping.RadarGrid.from_slc(s, safe) for k, s in peek.items()}
+    each = np.array([mapping.map_bounds(r, terrain) for r in radars.values()])
+    bounds = (*each[:, :2].min(axis=0).tolist(), *each[:, 2:].max(axis=0).tolist())
     terrain = terrain or mapping.terrain_for_map(bounds)
-    mask = coast.land_mask(slc, terrain, radar, coast.MARGIN_M if margin_m is None else margin_m)
-    clock(f"land: {100 * mask.land.mean():.0f} % of the image, {100 * (~mask.water).mean():.0f} % masked with the margin of {mask.margin_m:.0f} m")
-    if not mask.water.any():
-        raise ValueError("there is no sea in this image: nothing to search")
-    looks = (2, 2)
-    d = detect_ships(slc, pfa=pfa, looks=looks, water=mask.water_for([n // k for n, k in zip(slc.shape, looks)], looks))
-    clock(f"sea: {looks[0] * looks[1]} pixels averaged are worth {d.law.enl:.1f} looks, waves nu = {d.law.nu:.1f}; threshold "
-          f"{d.threshold:.1f} x the sea around, {d.tested * pfa:.1f} false pixels expected")
-    ships, large = coast.split_too_large(d.ships)
-    ships.sort(key=lambda s: -s.contrast_db)
-    positions = [coast.locate(radar, s.row, s.col) for s in ships]
-    far = [mask.distance_at(s.row, s.col) for s in ships]
-    clock(f"{len(ships)} ships, {sum(v < 500 for v in far)} of them less than 500 m from land (check these first)"
+    grid = mapping.choose_grid(next(iter(peek.values())), bounds, None, 6e6) if plots else None
+    rows, large, shown = [], [], None                          # rows: (ship, position, distance to land, picture, image, ghost)
+    for key, s in slcs.items():
+        name, tag = (f"{key.upper()}: ", f"_{key}") if len(slcs) > 1 else ("", "")
+        s = s if isinstance(s, SLC) else SLC.load(s)
+        radar = radars[key]
+        mask = coast.land_mask(s, terrain, radar, coast.MARGIN_M if margin_m is None else margin_m)
+        clock(f"{name}land: {100 * mask.land.mean():.0f} % of the image, {100 * (~mask.water).mean():.0f} % masked with the margin of {mask.margin_m:.0f} m")
+        if not mask.water.any():
+            if len(slcs) == 1:
+                raise ValueError("there is no sea in this image: nothing to search")
+            continue
+        looks = choose_looks(s)
+        d = detect_ships(s, pfa=pfa, looks=looks, water=mask.water_for([n // k for n, k in zip(s.shape, looks)], looks))
+        clock(f"{name}sea: {looks[0]} x {looks[1]} pixels averaged are worth {d.law.enl:.1f} looks, waves nu = {d.law.nu:.1f}; threshold "
+              f"{d.threshold:.1f} x the sea around, {d.tested * pfa:.1f} false pixels expected")
+        found, too_large = coast.split_too_large(d.ships)
+        large += too_large
+        ghosts = coast.find_ghosts(found, s.meta) if "v_eff_m_s" in s.meta else [None] * len(found)
+        rows += [(v, coast.locate(radar, v.row, v.col), mask.distance_at(v.row, v.col), chip(d, v), key or None, found[g] if g is not None else None)
+                 for v, g in zip(found, ghosts)]
+        if plots:
+            naive = detect_ships(s, pfa=pfa, looks=looks).ships if truth is not None else None
+            _save(ships_viz.plot_tail(d), fig / f"ships_4_tail{tag}.png")
+            _save(ships_viz.plot_land(d, mask, found, naive), fig / f"ships_7_land{tag}.png")
+            g = mapping.geocode_slc(s, terrain, safe=safe, grid=grid)
+            if shown is None:
+                shown = g
+            else:                                              # the sub-swaths side by side
+                new = ~shown.inside & g.inside
+                shown.power[new], shown.row[new] = g.power[new], g.row[new]
+        del s, d
+    if not rows and shown is None and plots:
+        raise ValueError("there is no sea in these images: nothing to search")
+    twice = coast.seen_twice([r[0] for r in rows], [r[1] for r in rows])
+    if any(twice):
+        clock(f"{sum(twice)} ships seen in two sub-swaths: counted once")
+    rows = sorted((r for r, again in zip(rows, twice) if not again), key=lambda r: -r[0].contrast_db)
+    ships, positions, far, chips, sources = ([r[k] for r in rows] for k in range(5))
+    ghosts = [next((k for k, s in enumerate(ships) if s is r[5]), None) for r in rows]
+    clock(f"{len(ships)} detections, {sum(v < 500 for v in far)} of them less than 500 m from land (check these first)"
+          + (f", {sum(g is not None for g in ghosts)} perhaps ghosts of very bright ships" if any(g is not None for g in ghosts) else "")
           + (f"; {len(large)} bright groups longer than {coast.MAX_SHIP_M:.0f} m thrown away: land that the terrain does not know?" if large else ""))
-    for k, (s, (lon, lat), v) in enumerate(zip(ships[:20], positions, far), 1):
-        log.info(f"  {k:3d}: {lat:9.5f}, {lon:10.5f}   ~{s.length_m:4.0f} m   {s.contrast_db:5.1f} dB" + (f"   {v:.0f} m from land" if v < 500 else ""))
+    for k, (s, (lon, lat), v, g) in enumerate(zip(ships[:20], positions, far, ghosts), 1):
+        log.info(f"  {k:3d}: {lat:9.5f}, {lon:10.5f}   ~{s.length_m:4.0f} m   {s.contrast_db:5.1f} dB" + (f"   {v:.0f} m from land" if v < 500 else "")
+                 + (f"   ghost of {g + 1}?" if g is not None else ""))
     if len(ships) > 20:
         log.info(f"  ... and {len(ships) - 20} more in ships.geojson")
-    page = write_ships(out_dir / "ships", d, ships, positions, far, bounds, f"{slc.meta.get('product', '')} {slc.pol.upper()}")
+    first = next(iter(peek.values())).meta
+    page = write_ships(out_dir / "ships", as_geojson(ships, positions, far, ghosts, sources), chips, bounds,
+                       f"{first.get('product', '')} {first.get('polarisation', '').upper()}")
     if plots:
-        naive = detect_ships(slc, pfa=pfa, looks=looks).ships if truth is not None else None
-        _save(ships_viz.plot_tail(d), fig / "ships_4_tail.png")
-        _save(ships_viz.plot_land(d, mask, ships, naive), fig / "ships_7_land.png")
-        g = mapping.geocode_slc(slc, terrain, safe=safe, grid=mapping.choose_grid(slc, bounds, None, 6e6))
-        _save(ships_viz.plot_map(g, positions, far, truth), fig / "ships_8_map.png")
-        _save(ships_viz.plot_chips(d, ships, positions, far), fig / "ships_9_chips.png")
+        _save(ships_viz.plot_map(shown, positions, far, truth, ghosts), fig / "ships_8_map.png")
+        _save(ships_viz.plot_chips(chips, ships, positions, far, ghosts), fig / "ships_9_chips.png")
     clock(f"map of the ships: {page}")
-    return {"ships": ships, "positions": positions, "to_land_m": far, "too_large": large, "detection": d, "mask": mask, "page": page}
+    return {"ships": ships, "positions": positions, "to_land_m": far, "ghosts": ghosts, "sources": sources, "too_large": large, "page": page}
+
+
+def images_for_ships(out_dir, pol: str | None = None) -> dict:
+    """The focused images of a product to search in: every sub-swath, in one polarisation. pol: "vv", "vv_iw2"; default: the cross one (VH, HV)
+    in IW and EW, where the sea is darker, else the first."""
+    have = {p.stem.removeprefix("slc_"): p for p in sorted(Path(out_dir).glob("slc_*.npz"))}
+    if not have:
+        raise FileNotFoundError(f"no focused image in {out_dir}: `sarfocus focus` first")
+    pols = list(dict.fromkeys(k.split("_")[0] for k in have))
+    if pol is None:
+        pol = next((p for p in pols if p in ("vh", "hv") and any("_" in k for k in have)), pols[0])
+    chosen = {k: p for k, p in have.items() if pol.lower() in (k, k.split("_")[0])}
+    if not chosen:
+        raise FileNotFoundError(f"no {pol.upper()} image in {out_dir}; there is {', '.join(have).upper()}")
+    return chosen
 
 
 def run_coast_demo(ws, pfa: float = 1e-6, plots: bool = True) -> Path:
